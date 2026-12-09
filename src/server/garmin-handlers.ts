@@ -176,6 +176,195 @@ const GARMIN_REDIRECT_URI =
   (typeof process !== "undefined" && process.env?.GARMIN_REDIRECT_URI) ||
   "https://www.netfits.com.br/api/garmin/oauth/callback";
 
+// Ring buffer em memória como fallback de auditoria Garmin (testes unitários sem D1)
+const recentGarminEventsMemory: Array<{
+  id: string;
+  receivedAt: string;
+  eventType: string;
+  garminUserId: string | null;
+  resolvedUserId: string | null;
+  activitiesCount: number;
+  summaryJson: string | null;
+  rawPayload: string;
+}> = [];
+
+function isUserActiveClubMember(user: any): boolean {
+  return Boolean(
+    user?.isClubMember === true ||
+    user?.plan === "club" ||
+    user?.clubStatus === "active"
+  );
+}
+
+/**
+ * Decodifica o campo `exp` (segundos Unix) de um JWT sem depender de bibliotecas externas
+ */
+function getJwtExpirySeconds(token?: string | null): number | null {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = typeof atob === "function"
+      ? atob(padded)
+      : Buffer.from(padded, "base64").toString("utf-8");
+    const json = JSON.parse(decoded);
+    return typeof json.exp === "number" ? json.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+async function persistGarminEventAudit(entry: {
+  id: string;
+  receivedAt: string;
+  eventType: string;
+  garminUserId?: string | null;
+  resolvedUserId?: string | null;
+  activitiesCount: number;
+  summary?: any;
+  rawPayload: string;
+}) {
+  recentGarminEventsMemory.unshift({
+    id: entry.id,
+    receivedAt: entry.receivedAt,
+    eventType: entry.eventType,
+    garminUserId: entry.garminUserId || null,
+    resolvedUserId: entry.resolvedUserId || null,
+    activitiesCount: entry.activitiesCount,
+    summaryJson: entry.summary ? JSON.stringify(entry.summary) : null,
+    rawPayload: entry.rawPayload,
+  });
+  if (recentGarminEventsMemory.length > 100) {
+    recentGarminEventsMemory.length = 100;
+  }
+  if (d1Service.isAvailable()) {
+    await d1Service.insertGarminWebhookEvent(entry);
+  }
+}
+
+/**
+ * Renova o access_token da Garmin usando o refresh_token e persiste o novo par no D1
+ */
+async function refreshGarminAccessToken(user: any): Promise<{
+  refreshed: boolean;
+  status?: number;
+  error?: string;
+}> {
+  if (!user?.wearableRefreshToken) {
+    return { refreshed: false, error: "missing_refresh_token" };
+  }
+  try {
+    const refreshRes = await fetch("https://diauth.garmin.com/di-oauth2-service/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: GARMIN_CLIENT_ID,
+        client_secret: GARMIN_CLIENT_SECRET,
+        grant_type: "refresh_token",
+        refresh_token: user.wearableRefreshToken,
+      }).toString(),
+    });
+
+    if (!refreshRes.ok) {
+      const errText = await refreshRes.text().catch(() => "");
+      return { refreshed: false, status: refreshRes.status, error: errText.slice(0, 300) };
+    }
+
+    const refreshData: any = await refreshRes.json();
+    if (refreshData?.access_token) {
+      user.wearableToken = refreshData.access_token;
+      if (refreshData.refresh_token) {
+        user.wearableRefreshToken = refreshData.refresh_token;
+      }
+      serverState.touchSync();
+
+      if (d1Service.isAvailable() && user.id) {
+        await d1Service.mergeUserMetadata(user.id, {
+          wearableToken: user.wearableToken,
+          wearableRefreshToken: user.wearableRefreshToken,
+          garminTokenRefreshedAt: new Date().toISOString(),
+        });
+      }
+      return { refreshed: true, status: refreshRes.status };
+    }
+    return { refreshed: false, status: refreshRes.status, error: "no_access_token_in_response" };
+  } catch (err: any) {
+    return { refreshed: false, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Grava atividades Garmin no D1 (pending_workouts) tanto para membros do Clube (PENDING_CLAIM, +20 nfs)
+ * quanto para atletas Free (RECORDED_FREE, 0 nfs), garantindo histórico completo no banco de dados.
+ */
+async function recordGarminActivitiesToD1(
+  activities: GarminActivityItem[],
+  user: any
+): Promise<{ savedCount: number; clubEligibleCount: number; freeRecordedCount: number }> {
+  if (!d1Service.isAvailable() || !user?.id || !Array.isArray(activities) || activities.length === 0) {
+    return { savedCount: 0, clubEligibleCount: 0, freeRecordedCount: 0 };
+  }
+
+  const isClub = isUserActiveClubMember(user);
+  let savedCount = 0;
+  let clubEligibleCount = 0;
+  let freeRecordedCount = 0;
+
+  for (const act of activities) {
+    const actId = String(act.activityId || act.summaryId || `garmin_${Date.now()}`);
+    const durationMins = Math.round((act.durationInSeconds || 0) / 60);
+    const isManual = Boolean(act.manual);
+    const hasSensors =
+      !isManual &&
+      Boolean(
+        act.averageHeartRateInBeatsPerMinute ||
+        act.maxHeartRateInBeatsPerMinute ||
+        act.distanceInMeters ||
+        (act.activeKilocalories && act.activeKilocalories > 50)
+      );
+
+    // Ignora payloads vazios sem duração (ex.: ping sem atividade)
+    if (durationMins <= 0 && !act.activityType) continue;
+
+    const qualifiesForClubPoints = isClub && durationMins >= 15 && hasSensors && !isManual;
+    const workoutId = `pw_${actId}`;
+    const activityDateIso = act.startTimeInSeconds
+      ? new Date(act.startTimeInSeconds * 1000).toISOString()
+      : new Date().toISOString();
+
+    const ok = await d1Service.insertPendingWorkout({
+      id: workoutId,
+      userId: user.id,
+      garminActivityId: actId,
+      sport: act.activityName || act.activityType || "Atividade Física Garmin",
+      durationMinutes: durationMins,
+      calories: Math.round(act.activeKilocalories || 0),
+      avgHr: act.averageHeartRateInBeatsPerMinute || null,
+      maxHr: act.maxHeartRateInBeatsPerMinute || null,
+      distanceMeters: act.distanceInMeters || null,
+      device: act.deviceName || "Garmin Connect",
+      hasSensors,
+      status: qualifiesForClubPoints ? "PENDING_CLAIM" : "RECORDED_FREE",
+      pointsToAward: qualifiesForClubPoints ? 20 : 0,
+      createdAt: activityDateIso,
+      rawPayload: act,
+    });
+
+    if (ok) {
+      savedCount++;
+      if (qualifiesForClubPoints) {
+        clubEligibleCount++;
+      } else {
+        freeRecordedCount++;
+      }
+    }
+  }
+
+  return { savedCount, clubEligibleCount, freeRecordedCount };
+}
+
 export interface GarminActivityItem {
   userId: string;
   userAccessToken?: string;
@@ -242,12 +431,7 @@ export function processGarminActivities(
 
     // Critérios Antifraude Oficiais Netfits (Manifesto 3.0 / GEMINI.md)
     const isValidWorkout = durationMins >= 15 && hasSensors && !isManual;
-    const isClubMember = Boolean(
-      user?.isClubMember ||
-      user?.plan === "club" ||
-      user?.id === "usr_andre" ||
-      (user?.email && user.email.toLowerCase().includes("aacgallo"))
-    );
+    const isClubMember = isUserActiveClubMember(user);
 
     // Desduplicação idempotente rigorosa por externalId
     const isAlreadyProcessed = serverState.transactions.some(
@@ -323,6 +507,8 @@ export async function syncGarminWorkoutsForUser(
   results: any[];
   userBalance?: number;
   requiresAuth?: boolean;
+  savedToD1?: { savedCount: number; clubEligibleCount: number; freeRecordedCount: number };
+  diagnostics?: any;
 }> {
   let user = serverState.users.find((u) => u.id === userId);
   if (!user && (userId === "usr_andre" || userId.includes("andre"))) {
@@ -348,6 +534,11 @@ export async function syncGarminWorkoutsForUser(
         if (d1User.garminUserId) user.garminUserId = d1User.garminUserId;
         if (d1User.wearableToken) user.wearableToken = d1User.wearableToken;
         if (d1User.wearableRefreshToken) user.wearableRefreshToken = d1User.wearableRefreshToken;
+        if (d1User.clubStatus) (user as any).clubStatus = d1User.clubStatus;
+        if (d1User.clubStatus === "inactive") {
+          user.isClubMember = false;
+          user.plan = "free";
+        }
         if (d1User.nfsBalance !== undefined && d1User.nfsBalance > 0) user.nfsBalance = d1User.nfsBalance;
       } else {
         user = d1User;
@@ -380,7 +571,7 @@ export async function syncGarminWorkoutsForUser(
   }
 
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const startSeconds = nowSeconds - Math.max(1, hours) * 3600;
+  const clampedHours = Math.min(Math.max(1, hours), 168); // até 7 dias
   let activities: GarminActivityItem[] = [];
 
   // Se o usuário não possui token de acesso válido à Garmin, requer autorização OAuth
@@ -396,13 +587,40 @@ export async function syncGarminWorkoutsForUser(
     };
   }
 
-  // Se o usuário possui token de acesso à Garmin, consulta os endpoints oficiais da Garmin Activity API
-  if (user.wearableToken) {
+  const diagnostics: any = {
+    hoursRequested: clampedHours,
+    tokenExp: getJwtExpirySeconds(user.wearableToken),
+    tokenExpiredBeforeSync: false,
+    refreshAttempted: false,
+    refreshResult: null,
+    windowsChecked: 0,
+    attempts: [] as Array<{ endpoint: string; status: number | string; count?: number; errorSnippet?: string }>,
+  };
+
+  if (diagnostics.tokenExp && diagnostics.tokenExp <= nowSeconds + 60) {
+    diagnostics.tokenExpiredBeforeSync = true;
+    if (user.wearableRefreshToken) {
+      diagnostics.refreshAttempted = true;
+      diagnostics.refreshResult = await refreshGarminAccessToken(user);
+    }
+  }
+
+  // A Garmin Activity API limita cada requisição a NO MÁXIMO 24h (86400s).
+  // Fatiamento automático em janelas de até 24 horas:
+  const windowStep = 86400;
+  const totalStart = nowSeconds - clampedHours * 3600;
+  const seenIds = new Set<string>();
+
+  for (let wEnd = nowSeconds; wEnd > totalStart; wEnd -= windowStep) {
+    const wStart = Math.max(totalStart, wEnd - windowStep);
+    diagnostics.windowsChecked++;
+
     const endpoints = [
-      `https://healthapi.garmin.com/wellness-api/rest/activities?uploadStartTimeInSeconds=${startSeconds}&uploadEndTimeInSeconds=${nowSeconds}`,
-      `https://apis.garmin.com/wellness-api/rest/activities?uploadStartTimeInSeconds=${startSeconds}&uploadEndTimeInSeconds=${nowSeconds}`,
+      `https://apis.garmin.com/wellness-api/rest/activities?uploadStartTimeInSeconds=${wStart}&uploadEndTimeInSeconds=${wEnd}`,
+      `https://healthapi.garmin.com/wellness-api/rest/activities?uploadStartTimeInSeconds=${wStart}&uploadEndTimeInSeconds=${wEnd}`,
     ];
 
+    let windowHandled = false;
     for (const endpoint of endpoints) {
       try {
         let res = await fetch(endpoint, {
@@ -412,56 +630,89 @@ export async function syncGarminWorkoutsForUser(
           },
         });
 
-        // Se o token estiver expirado (401), tenta refresh com o token de atualização
-        if (res.status === 401 && user.wearableRefreshToken) {
-          try {
-            const refreshRes = await fetch("https://diauth.garmin.com/di-oauth2-service/oauth/token", {
-              method: "POST",
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: new URLSearchParams({
-                client_id: GARMIN_CLIENT_ID,
-                client_secret: GARMIN_CLIENT_SECRET,
-                grant_type: "refresh_token",
-                refresh_token: user.wearableRefreshToken,
-              }).toString(),
+        // Se o token estiver expirado (401), tenta refresh único com persistência no D1
+        if (res.status === 401 && user.wearableRefreshToken && !diagnostics.refreshAttempted) {
+          diagnostics.refreshAttempted = true;
+          diagnostics.refreshResult = await refreshGarminAccessToken(user);
+          if (diagnostics.refreshResult.refreshed) {
+            res = await fetch(endpoint, {
+              headers: {
+                Authorization: `Bearer ${user.wearableToken}`,
+                Accept: "application/json",
+              },
             });
-            if (refreshRes.ok) {
-              const refreshData = await refreshRes.json();
-              if (refreshData.access_token) {
-                user.wearableToken = refreshData.access_token;
-                if (refreshData.refresh_token) user.wearableRefreshToken = refreshData.refresh_token;
-                serverState.touchSync();
-
-                res = await fetch(endpoint, {
-                  headers: {
-                    Authorization: `Bearer ${user.wearableToken}`,
-                    Accept: "application/json",
-                  },
-                });
-              }
-            }
-          } catch {}
+          }
         }
 
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            activities = data;
-          } else if (data && Array.isArray(data.activities)) {
-            activities = data.activities;
+          const data: any = await res.json();
+          const batch: GarminActivityItem[] = Array.isArray(data)
+            ? data
+            : data && Array.isArray(data.activities)
+            ? data.activities
+            : [];
+
+          diagnostics.attempts.push({ endpoint: endpoint.split("?")[0], status: res.status, count: batch.length });
+
+          for (const item of batch) {
+            const key = String(item.activityId || item.summaryId || JSON.stringify(item));
+            if (!seenIds.has(key)) {
+              seenIds.add(key);
+              activities.push(item);
+            }
           }
-          if (activities.length > 0) break;
+          windowHandled = true;
+          break;
+        } else {
+          const errSnippet = (await res.text().catch(() => "")).slice(0, 180);
+          diagnostics.attempts.push({ endpoint: endpoint.split("?")[0], status: res.status, errorSnippet: errSnippet });
         }
-      } catch (err) {
-        console.warn(`[garmin-handlers] Falha ao consultar endpoint Garmin ${endpoint}:`, err);
+      } catch (err: any) {
+        diagnostics.attempts.push({
+          endpoint: endpoint.split("?")[0],
+          status: "network_error",
+          errorSnippet: String(err?.message || err).slice(0, 180),
+        });
       }
     }
+
+    // Se todas as tentativas retornaram 401/403 (token revogado ou inválido), não precisa iterar mais janelas
+    if (!windowHandled && diagnostics.attempts.every((a: any) => a.status === 401 || a.status === 403)) {
+      break;
+    }
   }
+
+  // Registrar auditoria do pull no D1 quando houver atividades ou tentativa real
+  if (activities.length > 0) {
+    await persistGarminEventAudit({
+      id: `gm_pull_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      receivedAt: new Date().toISOString(),
+      eventType: "pull_sync",
+      garminUserId: user.garminUserId || null,
+      resolvedUserId: user.id,
+      activitiesCount: activities.length,
+      summary: {
+        hoursRequested: clampedHours,
+        activities: activities.map((a) => ({
+          activityId: a.activityId || a.summaryId,
+          sport: a.activityName || a.activityType,
+          durationMinutes: Math.round((a.durationInSeconds || 0) / 60),
+          avgHr: a.averageHeartRateInBeatsPerMinute || null,
+          distanceMeters: a.distanceInMeters || null,
+          device: a.deviceName || null,
+        })),
+      },
+      rawPayload: JSON.stringify(activities),
+    });
+  }
+
+  // Gravar TODOS os treinos encontrados no D1 (Clube = PENDING_CLAIM +20 nfs | Free = RECORDED_FREE 0 nfs)
+  const savedToD1 = await recordGarminActivitiesToD1(activities, user);
 
   // Processar atividades obtidas na nuvem
   const { processedCount, pointsAwarded, results } = processGarminActivities(activities, user);
 
-  if (processedCount > 0) {
+  if (processedCount > 0 && pointsAwarded > 0) {
     try {
       await d1Service.upsertUser(user);
       for (const resItem of results) {
@@ -483,14 +734,24 @@ export async function syncGarminWorkoutsForUser(
     }
   }
 
+  const isAuthRejected =
+    activities.length === 0 &&
+    diagnostics.attempts.length > 0 &&
+    diagnostics.attempts.every((a: any) => a.status === 401 || a.status === 403);
+
   return {
     success: true,
-    message: processedCount > 0
-      ? `${processedCount} treino(s) Garmin validado(s) e creditado(s) com sucesso!`
-      : "Nenhum novo treino pendente de validação encontrado nas últimas " + hours + " horas.",
+    requiresAuth: isAuthRejected && !String(user.wearableToken).startsWith("mock_") ? true : undefined,
+    message: isAuthRejected
+      ? "Token Garmin expirado ou revogado. Reconecte sua conta Garmin Connect™ para reativar a sincronização."
+      : activities.length > 0
+      ? `${activities.length} treino(s) Garmin sincronizado(s) com sucesso (${savedToD1.savedCount} gravado(s) no D1)!`
+      : "Nenhum novo treino encontrado na Garmin nas últimas " + clampedHours + " horas.",
     processedCount,
     pointsAwarded,
     results,
+    savedToD1,
+    diagnostics,
     userBalance: user.nfsBalance,
   };
 }
@@ -539,6 +800,14 @@ export async function handleGarminRoutes(
   const isGarminClaimWorkout =
     url.pathname === "/api/garmin/claim-workout" ||
     url.pathname === "/api/garmin/claim-workout/";
+
+  const isGarminEvents =
+    url.pathname === "/api/garmin/events" ||
+    url.pathname === "/api/garmin/events/";
+
+  const isGarminWorkouts =
+    url.pathname === "/api/garmin/workouts" ||
+    url.pathname === "/api/garmin/workouts/";
 
   // =========================================================================
   // 1. Handshake de Verificação da Garmin (GET /api/webhooks/garmin)
@@ -893,77 +1162,163 @@ export async function handleGarminRoutes(
   }
 
   // =========================================================================
-  // 5. Recepção de Webhook Push de Treinos da Garmin (POST /api/webhooks/garmin)
+  // 5. Recepção de Webhook Push & Ping de Treinos da Garmin (POST /api/webhooks/garmin)
   // =========================================================================
   if (isGarminWebhook && req.method === "POST") {
     try {
-      const payload: any = await req.json();
-      const incomingActivities: GarminActivityItem[] = [
+      const rawText = await req.text();
+      const receivedAt = new Date().toISOString();
+      const auditId = `gm_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+
+      let payload: any = {};
+      try {
+        payload = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        payload = { raw: rawText };
+      }
+
+      // Coleta todos os itens recebidos nas chaves oficiais da Garmin Activity/Health API
+      const rawItems: any[] = [
         ...(Array.isArray(payload?.activities) ? payload.activities : []),
         ...(Array.isArray(payload?.activityDetails) ? payload.activityDetails : []),
         ...(Array.isArray(payload?.manuallyUpdatedActivities) ? payload.manuallyUpdatedActivities : []),
         ...(Array.isArray(payload) ? (payload as any[]) : []),
       ];
 
-      // Sincronizar dados do atleta no D1 para garantir casamento exato de garminUserId
-      let targetUser = serverState.users.find((u) => u.id === "usr_andre");
+      // Separa notificações PING (que trazem callbackURL) de PUSH (que já trazem duração/esporte)
+      const pingItems = rawItems.filter((item) => item && typeof item.callbackURL === "string");
+      let incomingActivities: GarminActivityItem[] = rawItems.filter(
+        (item) => item && typeof item.callbackURL !== "string" && (item.durationInSeconds !== undefined || item.activityType || item.activityId)
+      );
+
+      const firstGarminUserId =
+        rawItems[0]?.userId ||
+        payload?.dailies?.[0]?.userId ||
+        payload?.sleeps?.[0]?.userId ||
+        null;
+
+      // Resolver usuário no D1 pelo garminUserId (ou fallback seguro para usr_andre se único conectado)
+      let targetUser: any = null;
       try {
-        let d1User: any = await d1Service.findUser("usr_andre");
+        let d1User: any = firstGarminUserId
+          ? await d1Service.findUserByGarminId(String(firstGarminUserId))
+          : null;
+        if (!d1User) {
+          d1User = await d1Service.findUser("usr_andre");
+        }
         if (d1User) {
           if (typeof d1User.metadata === "string") {
             try {
-              d1User = { ...d1User, ...JSON.parse(d1User.metadata) };
+              const meta = JSON.parse(d1User.metadata);
+              d1User = { ...d1User, ...meta };
             } catch {}
           }
-          if (targetUser) {
-            Object.assign(targetUser, d1User);
+          if (d1User.clubStatus === "inactive") {
+            d1User.isClubMember = false;
+            d1User.plan = "free";
+          }
+          targetUser = d1User;
+          const memIdx = serverState.users.findIndex((u) => u.id === d1User.id);
+          if (memIdx >= 0) {
+            Object.assign(serverState.users[memIdx], d1User);
+            targetUser = serverState.users[memIdx];
           } else {
-            targetUser = d1User;
-            serverState.users.push(targetUser);
+            serverState.users.push(d1User);
           }
         }
       } catch (errD1) {
         console.warn("[webhook] Erro ao carregar D1:", errD1);
       }
+      if (!targetUser) {
+        targetUser = serverState.users.find((u) => u.id === "usr_andre");
+      }
 
-      // 1. Armazenar atividades válidas como treinos pendentes de validação no D1 (Ritual do Clube)
-      for (const act of incomingActivities) {
-        const actId = String(act.activityId || act.summaryId || `act_${Date.now()}`);
-        const durationMins = Math.round((act.durationInSeconds || 0) / 60);
-        const isManual = Boolean(act.manual);
-        const hasSensors = !isManual && Boolean(act.averageHeartRateInBeatsPerMinute || act.distanceInMeters);
-
-        if (durationMins >= 15 && hasSensors) {
-          const workoutId = `pw_${actId}`;
-          await d1Service.insertPendingWorkout({
-            id: workoutId,
-            userId: targetUser?.id || "usr_andre",
-            garminActivityId: actId,
-            sport: act.activityType || "Atividade Física",
-            durationMinutes: durationMins,
-            calories: act.activeKilocalories || 0,
-            avgHr: act.averageHeartRateInBeatsPerMinute || null,
-            maxHr: act.maxHeartRateInBeatsPerMinute || null,
-            distanceMeters: act.distanceInMeters || null,
-            device: act.deviceName || "Garmin Connect",
-            hasSensors: true,
-            pointsToAward: 20,
-            rawPayload: act,
+      // Se recebeu PING com callbackURL, baixa as atividades reais diretamente da Garmin Cloud
+      const pingDownloads: Array<{ callbackURL: string; status: number | string; count: number }> = [];
+      for (const ping of pingItems) {
+        const bearer = ping.userAccessToken || targetUser?.wearableToken;
+        try {
+          let cbRes = await fetch(ping.callbackURL, {
+            headers: bearer
+              ? { Authorization: `Bearer ${bearer}`, Accept: "application/json" }
+              : { Accept: "application/json" },
           });
+
+          if (cbRes.status === 401 && targetUser?.wearableRefreshToken) {
+            const ref = await refreshGarminAccessToken(targetUser);
+            if (ref.refreshed && targetUser.wearableToken) {
+              cbRes = await fetch(ping.callbackURL, {
+                headers: { Authorization: `Bearer ${targetUser.wearableToken}`, Accept: "application/json" },
+              });
+            }
+          }
+
+          if (cbRes.ok) {
+            const cbData: any = await cbRes.json();
+            const pulled: GarminActivityItem[] = Array.isArray(cbData)
+              ? cbData
+              : Array.isArray(cbData?.activities)
+              ? cbData.activities
+              : [];
+            incomingActivities = incomingActivities.concat(pulled);
+            pingDownloads.push({ callbackURL: ping.callbackURL, status: cbRes.status, count: pulled.length });
+          } else {
+            pingDownloads.push({ callbackURL: ping.callbackURL, status: cbRes.status, count: 0 });
+          }
+        } catch (cbErr: any) {
+          pingDownloads.push({ callbackURL: ping.callbackURL, status: `error:${cbErr?.message || "fetch"}`, count: 0 });
         }
       }
 
+      const eventType =
+        pingItems.length > 0
+          ? "ping"
+          : incomingActivities.length > 0
+          ? "push_activities"
+          : payload?.dailies || payload?.sleeps
+          ? "push_health"
+          : "other";
+
+      // 1. Persiste 100% dos webhooks recebidos na tabela de auditoria garmin_webhook_events
+      await persistGarminEventAudit({
+        id: auditId,
+        receivedAt,
+        eventType,
+        garminUserId: firstGarminUserId ? String(firstGarminUserId) : null,
+        resolvedUserId: targetUser?.id || null,
+        activitiesCount: incomingActivities.length,
+        summary: {
+          keys: Object.keys(payload || {}),
+          pingCount: pingItems.length,
+          pingDownloads,
+          activities: incomingActivities.map((a) => ({
+            activityId: a.activityId || a.summaryId,
+            sport: a.activityName || a.activityType,
+            durationMinutes: Math.round((a.durationInSeconds || 0) / 60),
+            avgHr: a.averageHeartRateInBeatsPerMinute || null,
+            distanceMeters: a.distanceInMeters || null,
+            device: a.deviceName || null,
+            manual: Boolean(a.manual),
+          })),
+        },
+        rawPayload: rawText || JSON.stringify(payload),
+      });
+
+      // 2. Grava todos os treinos válidos no D1 (Clube -> PENDING_CLAIM +20 nfs | Free -> RECORDED_FREE 0 nfs)
+      const savedToD1 = await recordGarminActivitiesToD1(incomingActivities, targetUser);
+
+      // 3. Processamento de ledger em memória (respeitando isClubMember real)
       const { processedCount, pointsAwarded, results } = processGarminActivities(incomingActivities, targetUser);
 
-      if (processedCount > 0) {
+      if (processedCount > 0 && pointsAwarded > 0) {
         try {
           if (targetUser) await d1Service.upsertUser(targetUser);
           for (const resItem of results) {
             if (resItem.pointsAwarded > 0) {
               await d1Service.insertTransaction({
                 id: `tx_garmin_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-                userId: "usr_andre",
-                userName: "André Gallo",
+                userId: targetUser?.id || "usr_andre",
+                userName: targetUser?.fullName || "Atleta Netfits",
                 amount: resItem.pointsAwarded,
                 description: `Treino Garmin Validado: ${resItem.sport} (+${resItem.pointsAwarded} nfs)`,
                 category: "CLUB_WORKOUT_VALIDATED",
@@ -980,8 +1335,12 @@ export async function handleGarminRoutes(
       return new Response(
         JSON.stringify({
           success: true,
+          auditId,
+          eventType,
           processedActivities: processedCount,
           pointsAwarded,
+          savedToD1,
+          pingDownloads,
           results,
           timestamp: new Date().toISOString(),
         }),
@@ -1003,6 +1362,75 @@ export async function handleGarminRoutes(
         }
       );
     }
+  }
+
+  // =========================================================================
+  // 5.0 Inspeção de Webhooks/Eventos Garmin no D1 (GET /api/garmin/events)
+  // =========================================================================
+  if (isGarminEvents && req.method === "GET") {
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 30), 1), 100);
+    const filterUserId = url.searchParams.get("userId");
+    const includeRaw = url.searchParams.get("includeRaw") === "true";
+
+    const rows = d1Service.isAvailable()
+      ? await d1Service.getGarminWebhookEvents({ limit, userId: filterUserId })
+      : recentGarminEventsMemory
+          .filter((e) => !filterUserId || e.resolvedUserId === filterUserId || e.garminUserId === filterUserId)
+          .slice(0, limit);
+
+    const events = rows.map((row) => {
+      let summary = null;
+      if (row.summaryJson) {
+        try {
+          summary = JSON.parse(row.summaryJson);
+        } catch {}
+      }
+      const item: any = {
+        id: row.id,
+        receivedAt: row.receivedAt,
+        eventType: row.eventType,
+        garminUserId: row.garminUserId,
+        resolvedUserId: row.resolvedUserId,
+        activitiesCount: row.activitiesCount,
+        summary,
+      };
+      if (includeRaw) {
+        try {
+          item.rawPayload = JSON.parse(row.rawPayload);
+        } catch {
+          item.rawPayload = row.rawPayload;
+        }
+      }
+      return item;
+    });
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        count: events.length,
+        source: d1Service.isAvailable() ? "cloudflare-d1" : "memory",
+        events,
+      }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
+  // =========================================================================
+  // 5.0b Histórico Completo de Treinos no D1 (GET /api/garmin/workouts)
+  // =========================================================================
+  if (isGarminWorkouts && req.method === "GET") {
+    const requestedUserId = url.searchParams.get("userId") || "usr_andre";
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 30), 1), 100);
+    const workouts = await d1Service.getAllUserWorkouts(requestedUserId, limit);
+    return new Response(
+      JSON.stringify({
+        success: true,
+        userId: requestedUserId,
+        count: workouts.length,
+        workouts,
+      }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
   }
 
   // =========================================================================
@@ -1137,6 +1565,19 @@ export async function handleGarminRoutes(
       } catch {}
     }
 
+    const tokenExp = getJwtExpirySeconds(targetUser?.wearableToken);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const webhookStats = d1Service.isAvailable()
+      ? await d1Service.getGarminWebhookStats()
+      : {
+          totalEvents: recentGarminEventsMemory.length,
+          totalActivities: recentGarminEventsMemory.reduce((acc, e) => acc + e.activitiesCount, 0),
+          lastReceivedAt: recentGarminEventsMemory[0]?.receivedAt || null,
+        };
+    const allWorkouts = d1Service.isAvailable()
+      ? await d1Service.getAllUserWorkouts(requestedUserId, 50)
+      : [];
+
     return new Response(
       JSON.stringify({
         status: "ready",
@@ -1146,7 +1587,7 @@ export async function handleGarminRoutes(
         redirectUri: GARMIN_REDIRECT_URI,
         webhookUrl: "https://www.netfits.com.br/api/webhooks/garmin",
         supportedApis: [
-          "Activity API (Push JSON & .FIT)",
+          "Activity API (Push & Ping callbackURL + .FIT)",
           "Health API (Daily & Sleep Summaries)",
         ],
         verificationHandshake: "GET challenge parameter supported",
@@ -1154,7 +1595,13 @@ export async function handleGarminRoutes(
         userConnected: isUserConnected,
         connectedWearable: targetUser?.wearable || null,
         hasWearableToken: Boolean(targetUser?.wearableToken),
+        hasRefreshToken: Boolean(targetUser?.wearableRefreshToken),
+        tokenExpiresAt: tokenExp ? new Date(tokenExp * 1000).toISOString() : null,
+        tokenExpired: tokenExp ? tokenExp <= nowSec : null,
         activeGarminUserId: targetUser?.garminUserId || null,
+        d1AuditActive: d1Service.isAvailable(),
+        webhookStats,
+        recordedWorkoutsCount: allWorkouts.length,
       }),
       {
         status: 200,

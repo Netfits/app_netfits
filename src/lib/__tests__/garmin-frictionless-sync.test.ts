@@ -239,4 +239,92 @@ describe("🏃 Garmin Connect Frictionless Integration & Antifraud Guard (LL-017
     const claimData = await claimRes?.json();
     expect(claimData.success).toBe(false);
   });
+
+  it("deve registrar treinos de usuário Free (não-membro do Clube) com 0 nfs sem bypass por userId", () => {
+    const freeUser: SandboxUser = {
+      id: "usr_andre",
+      fullName: "André Gallo",
+      email: "aacgallo@hotmail.com",
+      identifier: "aacgallo@hotmail.com",
+      type: "athlete",
+      userCategory: "atleta",
+      isClubMember: false,
+      plan: "free",
+      wearable: "Garmin Connect",
+      garminUserId: "garmin_free_andre",
+      nfsBalance: 500,
+      referralCode: "GALLO-NETFITS",
+      registeredAt: "2026-10-05T00:00:00Z",
+    };
+
+    const workout: GarminActivityItem = {
+      userId: "garmin_free_andre",
+      summaryId: "free_workout_01",
+      activityId: "act_free_001",
+      activityType: "RUNNING",
+      durationInSeconds: 2400, // 40 min
+      startTimeInSeconds: Math.floor(Date.now() / 1000) - 1800,
+      averageHeartRateInBeatsPerMinute: 152,
+      distanceInMeters: 7500,
+      deviceName: "Forerunner 965",
+      manual: false,
+    };
+
+    const res = processGarminActivities([workout], freeUser);
+    expect(res.processedCount).toBe(1);
+    expect(res.pointsAwarded).toBe(0);
+    expect(freeUser.nfsBalance).toBe(500);
+    expect(res.results[0].status).toBe("approved");
+    expect(res.results[0].reason).toContain("Assine o Clube Netfits");
+  });
+
+  it("deve auditar webhook PUSH da Garmin e expor via GET /api/garmin/events e GET /api/garmin/workouts", async () => {
+    const corsHeaders = { "Access-Control-Allow-Origin": "*" };
+    const webhookUrl = new URL("https://www.netfits.com.br/api/webhooks/garmin");
+    const pushPayload = {
+      activities: [
+        {
+          userId: athleteUser.garminUserId,
+          summaryId: "push_audit_01",
+          activityId: "act_push_audit_01",
+          activityName: "Corrida Ibirapuera",
+          activityType: "RUNNING",
+          durationInSeconds: 2100,
+          startTimeInSeconds: Math.floor(Date.now() / 1000) - 3600,
+          averageHeartRateInBeatsPerMinute: 150,
+          distanceInMeters: 6200,
+          deviceName: "Forerunner 965",
+          manual: false,
+        },
+      ],
+    };
+
+    const postReq = new Request(webhookUrl.toString(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(pushPayload),
+    });
+    const postRes = await handleGarminRoutes(postReq, webhookUrl, corsHeaders);
+    expect(postRes?.status).toBe(200);
+    const postData = await postRes?.json();
+    expect(postData.success).toBe(true);
+    expect(postData.auditId).toBeDefined();
+    expect(postData.eventType).toBe("push_activities");
+
+    const eventsUrl = new URL("https://www.netfits.com.br/api/garmin/events?includeRaw=true");
+    const eventsRes = await handleGarminRoutes(new Request(eventsUrl.toString()), eventsUrl, corsHeaders);
+    expect(eventsRes?.status).toBe(200);
+    const eventsData = await eventsRes?.json();
+    expect(eventsData.success).toBe(true);
+    expect(eventsData.count).toBeGreaterThanOrEqual(1);
+    expect(eventsData.events[0].eventType).toBe("push_activities");
+    expect(eventsData.events[0].activitiesCount).toBe(1);
+
+    const workoutsUrl = new URL("https://www.netfits.com.br/api/garmin/workouts?userId=" + athleteUser.id);
+    const workoutsRes = await handleGarminRoutes(new Request(workoutsUrl.toString()), workoutsUrl, corsHeaders);
+    expect(workoutsRes?.status).toBe(200);
+    const workoutsData = await workoutsRes?.json();
+    expect(workoutsData.success).toBe(true);
+    expect(Array.isArray(workoutsData.workouts)).toBe(true);
+  });
 });

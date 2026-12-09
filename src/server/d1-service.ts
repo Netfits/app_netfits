@@ -213,7 +213,8 @@ export class D1Service {
   }
 
   /**
-   * Registra um treino detectado da Garmin pendente de validação pelo atleta
+   * Registra um treino detectado (Garmin / ROOK / Wearables) no D1
+   * Suporta status 'PENDING_CLAIM' (Clube Netfits, 20 nfs) ou 'RECORDED_FREE' (usuário Free, 0 nfs)
    */
   public async insertPendingWorkout(w: {
     id: string;
@@ -227,18 +228,22 @@ export class D1Service {
     distanceMeters?: number | null;
     device?: string | null;
     hasSensors?: boolean;
+    status?: "PENDING_CLAIM" | "RECORDED_FREE" | "CLAIMED";
     pointsToAward?: number;
+    createdAt?: string;
     rawPayload?: any;
   }): Promise<boolean> {
     if (!this.isAvailable()) return false;
     try {
-      const now = new Date().toISOString();
+      const createdAt = w.createdAt || new Date().toISOString();
       const raw = typeof w.rawPayload === "string" ? w.rawPayload : JSON.stringify(w.rawPayload || {});
+      const finalStatus = w.status || "PENDING_CLAIM";
+      const finalPoints = w.pointsToAward !== undefined && w.pointsToAward !== null ? w.pointsToAward : 20;
       await this.db
         .prepare(
           `INSERT OR IGNORE INTO pending_workouts (
             id, userId, garminActivityId, sport, durationMinutes, calories, avgHr, maxHr, distanceMeters, device, hasSensors, status, pointsToAward, createdAt, rawPayload
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_CLAIM', ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           w.id,
@@ -252,8 +257,9 @@ export class D1Service {
           w.distanceMeters || null,
           w.device || "Garmin Connect",
           w.hasSensors !== false ? 1 : 0,
-          w.pointsToAward || 20,
-          now,
+          finalStatus,
+          finalPoints,
+          createdAt,
           raw
         )
         .run();
@@ -265,18 +271,36 @@ export class D1Service {
   }
 
   /**
-   * Obtém os treinos pendentes de validação de um usuário
+   * Obtém os treinos pendentes de validação de um usuário (Clube Netfits)
    */
   public async getPendingWorkouts(userId: string): Promise<any[]> {
     if (!this.isAvailable()) return [];
     try {
       const res = await this.db
-        .prepare("SELECT * FROM pending_workouts WHERE userId = ? AND status = 'PENDING_CLAIM' ORDER BY createdAt DESC LIMIT 10")
+        .prepare("SELECT * FROM pending_workouts WHERE userId = ? AND status = 'PENDING_CLAIM' ORDER BY createdAt DESC LIMIT 20")
         .bind(userId)
         .all();
       return res?.results || [];
     } catch (err) {
       console.warn("[D1Service.getPendingWorkouts] Erro:", err);
+      return [];
+    }
+  }
+
+  /**
+   * Obtém TODO o histórico de treinos sincronizados de um usuário no D1 (Free + Clube)
+   */
+  public async getAllUserWorkouts(userId: string, limit = 30): Promise<any[]> {
+    if (!this.isAvailable()) return [];
+    try {
+      const safeLimit = Math.min(Math.max(Number(limit || 30), 1), 100);
+      const res = await this.db
+        .prepare("SELECT * FROM pending_workouts WHERE userId = ? ORDER BY createdAt DESC LIMIT ?")
+        .bind(userId, safeLimit)
+        .all();
+      return res?.results || [];
+    } catch (err) {
+      console.warn("[D1Service.getAllUserWorkouts] Erro:", err);
       return [];
     }
   }
@@ -1004,6 +1028,158 @@ export class D1Service {
     } catch (err) {
       console.warn("[D1Service.getRookWebhookStats] Erro:", err);
       return { totalEvents: 0, realEvents: 0, testEvents: 0, lastReceivedAt: null };
+    }
+  }
+
+  /**
+   * Localiza um usuário no D1 pelo garminUserId ou garmin_guid armazenado no metadata
+   */
+  public async findUserByGarminId(garminUserId?: string | null): Promise<D1UserRecord | null> {
+    if (!this.isAvailable() || !garminUserId) return null;
+    try {
+      const clean = String(garminUserId).trim();
+      if (!clean) return null;
+      const res = await this.db
+        .prepare("SELECT * FROM users WHERE metadata LIKE ? LIMIT 1")
+        .bind(`%${clean}%`)
+        .first();
+      return res ? (res as D1UserRecord) : null;
+    } catch (err) {
+      console.warn("[D1Service.findUserByGarminId] Erro:", err);
+      return null;
+    }
+  }
+
+  /**
+   * Garante a existência da tabela garmin_webhook_events no D1 (aditiva e idempotente)
+   */
+  public async ensureGarminEventsTable(): Promise<boolean> {
+    if (!this.isAvailable()) return false;
+    try {
+      await this.db
+        .prepare(
+          `CREATE TABLE IF NOT EXISTS garmin_webhook_events (
+            id TEXT PRIMARY KEY,
+            receivedAt TEXT NOT NULL,
+            eventType TEXT NOT NULL,
+            garminUserId TEXT,
+            resolvedUserId TEXT,
+            activitiesCount INTEGER NOT NULL DEFAULT 0,
+            summaryJson TEXT,
+            rawPayload TEXT NOT NULL
+          )`
+        )
+        .run();
+      return true;
+    } catch (err) {
+      console.warn("[D1Service.ensureGarminEventsTable] Erro:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Grava qualquer webhook ou pull da Garmin no D1 para auditoria completa
+   */
+  public async insertGarminWebhookEvent(event: {
+    id: string;
+    receivedAt?: string;
+    eventType: string;
+    garminUserId?: string | null;
+    resolvedUserId?: string | null;
+    activitiesCount?: number;
+    summary?: any;
+    rawPayload: string;
+  }): Promise<boolean> {
+    if (!this.isAvailable()) return false;
+    try {
+      await this.ensureGarminEventsTable();
+      const receivedAt = event.receivedAt || new Date().toISOString();
+      const summaryJson = event.summary ? JSON.stringify(event.summary) : null;
+      await this.db
+        .prepare(
+          `INSERT OR IGNORE INTO garmin_webhook_events (
+            id, receivedAt, eventType, garminUserId, resolvedUserId, activitiesCount, summaryJson, rawPayload
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          event.id,
+          receivedAt,
+          event.eventType || "unknown",
+          event.garminUserId || null,
+          event.resolvedUserId || null,
+          Number(event.activitiesCount || 0),
+          summaryJson,
+          event.rawPayload
+        )
+        .run();
+      return true;
+    } catch (err) {
+      console.warn("[D1Service.insertGarminWebhookEvent] Erro:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Lista eventos de webhook/sync da Garmin gravados no D1
+   */
+  public async getGarminWebhookEvents(options?: {
+    limit?: number;
+    userId?: string | null;
+  }): Promise<any[]> {
+    if (!this.isAvailable()) return [];
+    try {
+      await this.ensureGarminEventsTable();
+      const limit = Math.min(Math.max(Number(options?.limit || 30), 1), 200);
+      if (options?.userId) {
+        const res = await this.db
+          .prepare(
+            "SELECT * FROM garmin_webhook_events WHERE resolvedUserId = ? OR garminUserId = ? ORDER BY receivedAt DESC LIMIT ?"
+          )
+          .bind(options.userId, options.userId, limit)
+          .all();
+        return res?.results || [];
+      }
+      const res = await this.db
+        .prepare("SELECT * FROM garmin_webhook_events ORDER BY receivedAt DESC LIMIT ?")
+        .bind(limit)
+        .all();
+      return res?.results || [];
+    } catch (err) {
+      console.warn("[D1Service.getGarminWebhookEvents] Erro:", err);
+      return [];
+    }
+  }
+
+  /**
+   * Estatísticas consolidadas de eventos Garmin no D1
+   */
+  public async getGarminWebhookStats(): Promise<{
+    totalEvents: number;
+    totalActivities: number;
+    lastReceivedAt: string | null;
+  }> {
+    if (!this.isAvailable()) {
+      return { totalEvents: 0, totalActivities: 0, lastReceivedAt: null };
+    }
+    try {
+      await this.ensureGarminEventsTable();
+      const row = await this.db
+        .prepare(
+          `SELECT
+            COUNT(*) as totalEvents,
+            COALESCE(SUM(activitiesCount), 0) as totalActivities,
+            MAX(receivedAt) as lastReceivedAt
+           FROM garmin_webhook_events`
+        )
+        .first();
+      return {
+        totalEvents: Number(row?.totalEvents || 0),
+        totalActivities: Number(row?.totalActivities || 0),
+        lastReceivedAt: row?.lastReceivedAt || null,
+      };
+    } catch (err) {
+      console.warn("[D1Service.getGarminWebhookStats] Erro:", err);
+      return { totalEvents: 0, totalActivities: 0, lastReceivedAt: null };
     }
   }
 }
