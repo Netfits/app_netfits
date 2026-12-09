@@ -756,6 +756,203 @@ export async function syncGarminWorkoutsForUser(
   };
 }
 
+/**
+ * 🔄 Garmin Backfill & Permissions Official Engine
+ * 1. Consulta /wellness-api/rest/user/id (obtém e persiste o UUID oficial do atleta na Garmin)
+ * 2. Consulta /wellness-api/rest/user/permissions (confirma escopo ACTIVITY_EXPORT)
+ * 3. Dispara /wellness-api/rest/backfill/activities (retorna 202 Accepted e faz a Garmin enviar
+ *    os treinos históricos diretamente para o webhook https://www.netfits.com.br/api/webhooks/garmin)
+ */
+export async function requestGarminBackfillForUser(
+  userId: string = "usr_andre",
+  days: number = 7
+): Promise<{
+  success: boolean;
+  userId: string;
+  garminOfficialUserId: string | null;
+  permissions: string[];
+  hasActivityExport: boolean;
+  backfillStatus: number | string | null;
+  backfillAccepted: boolean;
+  backfillBody?: string;
+  windowStartIso: string;
+  windowEndIso: string;
+  refreshAttempted: boolean;
+  message: string;
+}> {
+  let user: any = serverState.users.find((u) => u.id === userId);
+  try {
+    let d1User: any = await d1Service.findUser(userId);
+    if (!d1User && (userId === "usr_andre" || userId.includes("andre"))) {
+      d1User = await d1Service.findUser("aacgallo@hotmail.com");
+    }
+    if (d1User) {
+      if (typeof d1User.metadata === "string") {
+        try {
+          d1User = { ...d1User, ...JSON.parse(d1User.metadata) };
+        } catch {}
+      }
+      user = user ? { ...user, ...d1User } : d1User;
+    }
+  } catch (err) {
+    console.warn("[requestGarminBackfillForUser] Erro D1:", err);
+  }
+
+  const clampedDays = Math.min(Math.max(1, days), 30);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const startSeconds = nowSeconds - clampedDays * 86400;
+  const windowStartIso = new Date(startSeconds * 1000).toISOString();
+  const windowEndIso = new Date(nowSeconds * 1000).toISOString();
+
+  if (!user || !user.wearableToken) {
+    return {
+      success: false,
+      userId,
+      garminOfficialUserId: null,
+      permissions: [],
+      hasActivityExport: false,
+      backfillStatus: null,
+      backfillAccepted: false,
+      windowStartIso,
+      windowEndIso,
+      refreshAttempted: false,
+      message: "Usuário sem token OAuth da Garmin conectado.",
+    };
+  }
+
+  let refreshAttempted = false;
+  const tokenExp = getJwtExpirySeconds(user.wearableToken);
+  if (tokenExp && tokenExp <= nowSeconds + 60 && user.wearableRefreshToken) {
+    refreshAttempted = true;
+    await refreshGarminAccessToken(user);
+  }
+
+  const garminFetch = async (endpoint: string) => {
+    let res = await fetch(endpoint, {
+      headers: {
+        Authorization: `Bearer ${user.wearableToken}`,
+        Accept: "application/json",
+      },
+    });
+    if (res.status === 401 && user.wearableRefreshToken && !refreshAttempted) {
+      refreshAttempted = true;
+      const ref = await refreshGarminAccessToken(user);
+      if (ref.refreshed) {
+        res = await fetch(endpoint, {
+          headers: {
+            Authorization: `Bearer ${user.wearableToken}`,
+            Accept: "application/json",
+          },
+        });
+      }
+    }
+    return res;
+  };
+
+  // 1. Obter UUID oficial do usuário na Garmin
+  let garminOfficialUserId: string | null = null;
+  try {
+    const idRes = await garminFetch("https://apis.garmin.com/wellness-api/rest/user/id");
+    if (idRes.ok) {
+      const idData: any = await idRes.json();
+      if (idData?.userId) {
+        garminOfficialUserId = String(idData.userId);
+        if (d1Service.isAvailable() && user.id) {
+          await d1Service.mergeUserMetadata(user.id, {
+            garminUserId: garminOfficialUserId,
+          });
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Consultar permissões/escopos ativos do token
+  let permissions: string[] = [];
+  try {
+    const permRes = await garminFetch("https://apis.garmin.com/wellness-api/rest/user/permissions");
+    if (permRes.ok) {
+      const permData: any = await permRes.json();
+      if (Array.isArray(permData)) {
+        permissions = permData.map(String);
+      } else if (Array.isArray(permData?.permissions)) {
+        permissions = permData.permissions.map(String);
+      }
+    }
+  } catch {}
+
+  const hasActivityExport = permissions.some((p) => p.toUpperCase().includes("ACTIVITY"));
+
+  // 3. Solicitar Backfill oficial de atividades (Garmin entrega assincronamente via Webhook PUSH/PING)
+  let backfillStatus: number | string | null = null;
+  let backfillBody = "";
+  let backfillAccepted = false;
+
+  const backfillEndpoints = [
+    `https://apis.garmin.com/wellness-api/rest/backfill/activities?summaryStartTimeInSeconds=${startSeconds}&summaryEndTimeInSeconds=${nowSeconds}`,
+    `https://healthapi.garmin.com/wellness-api/rest/backfill/activities?summaryStartTimeInSeconds=${startSeconds}&summaryEndTimeInSeconds=${nowSeconds}`,
+  ];
+
+  for (const endpoint of backfillEndpoints) {
+    try {
+      const bfRes = await garminFetch(endpoint);
+      backfillStatus = bfRes.status;
+      backfillBody = (await bfRes.text().catch(() => "")).slice(0, 400);
+      if (bfRes.status === 202 || bfRes.status === 200 || bfRes.status === 409) {
+        backfillAccepted = bfRes.status === 202 || bfRes.status === 200;
+        break;
+      }
+    } catch (err: any) {
+      backfillStatus = "network_error";
+      backfillBody = String(err?.message || err).slice(0, 200);
+    }
+  }
+
+  // Registrar auditoria da solicitação de Backfill no D1
+  await persistGarminEventAudit({
+    id: `gm_bf_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    receivedAt: new Date().toISOString(),
+    eventType: "backfill_request",
+    garminUserId: garminOfficialUserId || user.garminUserId || null,
+    resolvedUserId: user.id || userId,
+    activitiesCount: 0,
+    summary: {
+      days: clampedDays,
+      windowStartIso,
+      windowEndIso,
+      permissions,
+      hasActivityExport,
+      backfillStatus,
+      backfillAccepted,
+      backfillBody,
+    },
+    rawPayload: JSON.stringify({
+      garminOfficialUserId,
+      permissions,
+      backfillStatus,
+      backfillBody,
+    }),
+  });
+
+  return {
+    success: backfillAccepted || backfillStatus === 409,
+    userId: user.id || userId,
+    garminOfficialUserId,
+    permissions,
+    hasActivityExport,
+    backfillStatus,
+    backfillAccepted,
+    backfillBody: backfillBody || undefined,
+    windowStartIso,
+    windowEndIso,
+    refreshAttempted,
+    message: backfillAccepted
+      ? `Backfill Garmin aceito (HTTP ${backfillStatus}) para os últimos ${clampedDays} dias! A Garmin enviará os treinos para o webhook /api/webhooks/garmin em instantes.`
+      : backfillStatus === 409
+      ? `Janela de backfill já solicitada anteriormente à Garmin (HTTP 409). Verifique /api/garmin/events e /api/garmin/workouts.`
+      : `Garmin retornou HTTP ${backfillStatus} no backfill: ${backfillBody || "verifique permissões/endpoint no portal Garmin"}.`,
+  };
+}
+
 export async function handleGarminRoutes(
   req: Request,
   url: URL,
@@ -808,6 +1005,10 @@ export async function handleGarminRoutes(
   const isGarminWorkouts =
     url.pathname === "/api/garmin/workouts" ||
     url.pathname === "/api/garmin/workouts/";
+
+  const isGarminBackfill =
+    url.pathname === "/api/garmin/backfill" ||
+    url.pathname === "/api/garmin/backfill/";
 
   // =========================================================================
   // 1. Handshake de Verificação da Garmin (GET /api/webhooks/garmin)
@@ -1441,6 +1642,19 @@ export async function handleGarminRoutes(
     const hours = parseInt(url.searchParams.get("hours") || "48", 10);
     const syncRes = await syncGarminWorkoutsForUser(requestedUserId, hours);
     return new Response(JSON.stringify(syncRes), {
+      status: 200,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  // =========================================================================
+  // 5.1b Backfill Oficial & Permissões Garmin (GET/POST /api/garmin/backfill)
+  // =========================================================================
+  if (isGarminBackfill) {
+    const requestedUserId = url.searchParams.get("userId") || "usr_andre";
+    const days = parseInt(url.searchParams.get("days") || "7", 10);
+    const backfillRes = await requestGarminBackfillForUser(requestedUserId, days);
+    return new Response(JSON.stringify(backfillRes), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
