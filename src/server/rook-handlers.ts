@@ -538,10 +538,9 @@ export function processRookData(
   // Critérios Antifraude Oficiais Netfits (Manifesto 3.0 / GEMINI.md)
   const isValidWorkout = durationMins >= 15 && hasSensors;
   const isClubMember = Boolean(
-    user?.isClubMember ||
+    user?.isClubMember === true ||
       user?.plan === "club" ||
-      user?.id === "usr_andre" ||
-      (user?.email && user.email.toLowerCase().includes("aacgallo"))
+      (user as any)?.clubStatus === "active"
   );
 
   // Desduplicação idempotente por externalId
@@ -886,11 +885,12 @@ export async function handleRookRoutes(
           String(telemetry.dataStructure || "").toLowerCase().includes("sample");
 
         // Resolve usuário real no D1 (quando não for teste)
+        let resolvedD1User: any = null;
         let resolvedD1UserId: string | null = null;
         if (!isTestWebhook && effectiveUserId && d1Service.isAvailable()) {
-          const d1User = await d1Service.findUser(effectiveUserId);
-          if (d1User?.id) {
-            resolvedD1UserId = d1User.id;
+          resolvedD1User = await d1Service.findUser(effectiveUserId);
+          if (resolvedD1User?.id) {
+            resolvedD1UserId = resolvedD1User.id;
           }
         }
 
@@ -941,6 +941,9 @@ export async function handleRookRoutes(
           });
 
           if (shouldRecordWorkout) {
+            const isD1ClubMember = Boolean(resolvedD1User?.clubStatus === "active");
+            const qualifiesForClubPoints =
+              isD1ClubMember && telemetry.activity.durationMinutes >= 15 && telemetry.activity.hasSensors;
             const workoutUniqueId = result.workoutId || `rook_${resolvedD1UserId}_${Date.now()}`;
             pendingWorkoutSaved = await d1Service.insertPendingWorkout({
               id: workoutUniqueId,
@@ -954,7 +957,9 @@ export async function handleRookRoutes(
               distanceMeters: telemetry.activity.distanceMeters,
               device: telemetry.dataSource || "ROOK Connect",
               hasSensors: telemetry.activity.hasSensors,
-              pointsToAward: telemetry.activity.durationMinutes >= 15 && telemetry.activity.hasSensors ? 20 : 0,
+              status: qualifiesForClubPoints ? "PENDING_CLAIM" : "RECORDED_FREE",
+              pointsToAward: qualifiesForClubPoints ? 20 : 0,
+              createdAt: telemetry.eventDatetime || receivedAt,
               rawPayload: payload,
             });
           }

@@ -363,4 +363,50 @@ describe("🦅 ROOK Connect Integration & Telemetry Tests", () => {
     expect(getBody.events[0].summary.sleep.durationMinutes).toBe(420);
     expect(getBody.events[0].rawPayload).toBeDefined();
   });
+
+  it("deve processar treino Samsung/ROOK de usuário Free com 0 nfs sem bypass por userId", () => {
+    const freeUser: SandboxUser = {
+      id: "usr_andre",
+      fullName: "André Gallo",
+      email: "aacgallo@hotmail.com",
+      identifier: "aacgallo@hotmail.com",
+      type: "athlete",
+      userCategory: "atleta",
+      isClubMember: false,
+      plan: "free",
+      wearable: "Samsung Galaxy (ROOK)",
+      nfsBalance: 1505,
+      referralCode: "GALLO-NETFITS",
+      registeredAt: "2026-10-05T00:00:00Z",
+    };
+
+    const samsungPayload: RookPhysicalSummaryPayload = {
+      user_id: "usr_andre",
+      document_version: 20261209,
+      data_structure: "activity_event",
+      physical_health: {
+        events: {
+          activity_event: [
+            {
+              metadata: {
+                datetime_string: "2026-12-09T18:00:00Z",
+                sources_of_data_array: ["Health Connect - Samsung Health"],
+              },
+              activity: {
+                activity_duration_seconds_int: 2400, // 40 min
+                activity_type_name_string: "Running",
+              },
+              heart_rate: { hr_avg_bpm_int: 149 },
+              calories: { calories_net_active_kcal_float: 410 },
+            },
+          ],
+        },
+      },
+    };
+
+    const res = processRookData(samsungPayload, freeUser);
+    expect(res.success).toBe(true);
+    expect(res.pointsAwarded).toBe(0);
+    expect(freeUser.nfsBalance).toBe(1505);
+  });
 });

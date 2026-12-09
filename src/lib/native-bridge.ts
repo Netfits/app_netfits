@@ -306,15 +306,26 @@ export const nativeBridge = {
   },
 
   /**
-   * Inicializa o ROOK Connect SDK para telemetria de Apple Health (iOS) e Health Connect (Android)
+   * Inicializa o ROOK Connect SDK para telemetria de Apple Health (iOS),
+   * Health Connect e Samsung Health (Android — incluindo Galaxy Watch via Samsung Health -> Health Connect)
    */
-  async initRookConnect(userId: string): Promise<boolean> {
+  async initRookConnect(
+    userId: string,
+    preferredSource: "ALL" | "HEALTH_CONNECT" | "SAMSUNG" = "ALL"
+  ): Promise<boolean> {
     if (!this.isNativePlatform()) {
-      toast.info("ROOK Connect disponível no aplicativo mobile (iOS/Android).");
+      toast.info("A leitura de Samsung Health / Health Connect / Apple Health ocorre diretamente no aplicativo mobile instalado (Android/iOS).");
       return false;
     }
     try {
-      const { RookConfig, RookPermissions, RookAppleHealth } = await import("capacitor-rook-sdk");
+      const {
+        RookConfig,
+        RookPermissions,
+        RookAppleHealth,
+        RookHealthConnect,
+        RookSamsungHealth,
+      } = await import("capacitor-rook-sdk");
+
       await RookConfig.initRook({
         environment: "sandbox",
         clientUUID: "c2c5c434-d355-4247-b0fe-1bd150ac1ba3",
@@ -323,32 +334,76 @@ export const nativeBridge = {
         packageName: "br.com.netfits.app",
         enableBackgroundSync: true,
         enableEventsBackgroundSync: true,
+        enableLogs: true,
       });
+
       await RookConfig.updateUserId({ userId });
+
       const platform = this.getPlatform();
       if (platform === "ios") {
         await RookPermissions.requestAppleHealthPermissions({}).catch(() => {});
         await RookAppleHealth.enableBackGroundUpdates().catch(() => {});
+        toast.success("ROOK Connect e Apple Health sincronizados com sucesso!");
       } else if (platform === "android") {
-        await RookPermissions.requestHealthConnectPermissions().catch(() => {});
+        await RookPermissions.requestAndroidPermissions().catch(() => {});
+
+        // 1. Health Connect (ponte oficial para Galaxy Watch 3 via Samsung Health -> Health Connect)
+        const hcAvail = await RookHealthConnect.checkAvailability().catch(() => ({ result: "NOT_SUPPORTED" as const }));
+        if (hcAvail?.result === "INSTALLED") {
+          await RookPermissions.requestHealthConnectPermissions().catch(() => {});
+          await RookHealthConnect.enableHealthConnectBackGround().catch(() => {});
+        } else {
+          toast.info("Instale ou atualize o app Google Health Connect na Play Store para sincronizar seu Galaxy Watch.");
+        }
+
+        // 2. Samsung Health direto (quando disponível no aparelho Android)
+        if (preferredSource === "ALL" || preferredSource === "SAMSUNG") {
+          const shAvail = await RookSamsungHealth.checkSamsungHealthAvailability().catch(() => ({ result: "NOT_INSTALLED" }));
+          if (shAvail?.result === "INSTALLED") {
+            await RookPermissions.requestSamsungHealthPermissions({
+              types: [
+                "ACTIVITY_SUMMARY",
+                "EXERCISE",
+                "EXERCISE_LOCATION",
+                "HEART_RATE",
+                "STEPS",
+                "SLEEP",
+                "BODY_COMPOSITION",
+                "BLOOD_OXYGEN",
+              ],
+            }).catch(() => {});
+            await RookSamsungHealth.enableBackGroundUpdates().catch(() => {});
+          }
+        }
+
+        // Dispara sincronização imediata de hoje e ontem para enviar os treinos ao webhook ROOK
+        await this.syncRookWorkouts().catch(() => {});
+        toast.success("ROOK Connect, Samsung Health e Health Connect sincronizados com sucesso!");
       }
-      toast.success("ROOK Connect e Apple Health sincronizados com sucesso!");
       return true;
     } catch (e) {
       console.warn("[NativeBridge] initRookConnect falhou:", e);
+      toast.error("Não foi possível concluir a conexão com o ROOK SDK neste aparelho.");
       return false;
     }
   },
 
   /**
-   * Dispara a sincronização manual de eventos e resumos de saúde via ROOK Connect
+   * Dispara a sincronização manual de eventos (atividades) e resumos (Physical, Sleep, Body) via ROOK Connect
    */
   async syncRookWorkouts(dateStr?: string): Promise<boolean> {
     if (!this.isNativePlatform()) return false;
     try {
-      const today = dateStr || new Date().toISOString().split("T")[0];
+      const now = new Date();
+      const today = dateStr || now.toISOString().split("T")[0];
+      const yesterday = new Date(now.getTime() - 86400000).toISOString().split("T")[0];
       const { RookSummaries, RookEvents } = await import("capacitor-rook-sdk");
-      await RookSummaries.sync({ date: today }).catch(() => {});
+      const dataSource = this.getPlatform() === "android" ? "ALL" : undefined;
+
+      for (const targetDate of [today, yesterday]) {
+        await RookSummaries.sync({ date: targetDate, dataSource }).catch(() => {});
+        await RookEvents.syncEvents({ date: targetDate, type: "activity", dataSource }).catch(() => {});
+      }
       await RookEvents.syncPendingEvents().catch(() => {});
       return true;
     } catch (e) {

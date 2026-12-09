@@ -36,6 +36,16 @@
                 <data android:scheme="https" android:host="www.netfits.com.br" />
             </intent-filter>
 
+            <!-- Obrigatório Android 13/14+ para Health Connect & Samsung Health (ROOK SDK) -->
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+
         </activity>
 
         <provider

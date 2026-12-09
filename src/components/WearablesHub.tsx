@@ -138,23 +138,23 @@ export const WEARABLE_BRANDS: WearableBrand[] = [
     id: "samsung",
     name: "Samsung Galaxy",
     category: "smartwatch",
-    brandTitle: "Samsung Health / Health Connect",
+    brandTitle: "Samsung Health & Health Connect",
     color: "#1428A0",
     fg: "#ffffff",
-    badge: "Em Breve",
-    protocol: "Health Connect Nativo",
-    popularIn: "Smartwatches Galaxy",
+    badge: "Oficial & Ativo",
+    protocol: "ROOK Connect SDK (Samsung Health / Health Connect)",
+    popularIn: "Galaxy Watch 3/4/5/6/7 & Ultra",
   },
   {
     id: "google",
     name: "Google Health",
     category: "smartwatch",
-    brandTitle: "Android Health Connect",
+    brandTitle: "Android Health Connect (ROOK)",
     color: "#4285F4",
     fg: "#ffffff",
-    badge: "Em Breve",
-    protocol: "Health Connect Nativo",
-    popularIn: "Ecossistema Android",
+    badge: "Oficial & Ativo",
+    protocol: "ROOK Connect SDK (Health Connect Nativo)",
+    popularIn: "Ecossistema Android & Wear OS",
   },
   {
     id: "fitbit",
@@ -244,17 +244,35 @@ export function WearablesHub() {
     }
   };
 
-  const handleOpenRook = async (e?: React.MouseEvent) => {
+  const handleOpenRook = async (e?: React.MouseEvent, targetBrandId?: string) => {
     if (e) e.preventDefault();
+    const brandId = targetBrandId || connectingBrand?.id || "apple";
+    const isAndroidBrand = brandId === "samsung" || brandId === "google";
+    const preferredSource = brandId === "samsung" ? "SAMSUNG" : brandId === "google" ? "HEALTH_CONNECT" : "ALL";
+    const label =
+      brandId === "samsung"
+        ? "Samsung Galaxy (ROOK)"
+        : brandId === "google"
+        ? "Health Connect (ROOK)"
+        : "Apple Watch (ROOK)";
+
     if (nativeBridge.isNativePlatform()) {
-      toast.info("Iniciando permissões do Apple Health via ROOK Connect...");
+      toast.info(
+        isAndroidBrand
+          ? "Iniciando permissões de Samsung Health / Health Connect via ROOK Connect..."
+          : "Iniciando permissões do Apple Health via ROOK Connect..."
+      );
       setConnectingBrand(null);
-      const ok = await nativeBridge.initRookConnect(activeUser.id);
+      const ok = await nativeBridge.initRookConnect(activeUser.id, preferredSource);
       if (ok) {
-        sharedSandboxStore.updateUser(activeUser.id, { wearable: "Apple Watch (ROOK)" });
+        sharedSandboxStore.updateUser(activeUser.id, { wearable: label });
       }
     } else {
-      toast.info("A sincronização nativa com o Apple Watch ocorre diretamente no app da Netfits no seu iPhone.");
+      toast.info(
+        isAndroidBrand
+          ? "A leitura do Samsung Health / Health Connect ocorre diretamente no aplicativo Android da Netfits instalado no seu celular."
+          : "A sincronização nativa com o Apple Watch ocorre diretamente no app da Netfits no seu iPhone."
+      );
       setConnectingBrand(null);
     }
   };
@@ -300,6 +318,19 @@ export function WearablesHub() {
   const handleManualSync = async () => {
     setIsSyncing(true);
     try {
+      if (connectedBrandId === "apple" || connectedBrandId === "samsung" || connectedBrandId === "google") {
+        if (nativeBridge.isNativePlatform()) {
+          const ok = await nativeBridge.syncRookWorkouts();
+          if (ok) {
+            toast.success("Sincronização ROOK disparada! Seus treinos recentes foram enviados para o servidor.");
+          } else {
+            toast.info("Nenhuma nova sessão pendente de envio neste momento.");
+          }
+          setIsSyncing(false);
+          return;
+        }
+      }
+
       let res: Response;
       if (connectedBrandId === "apple") {
         res = await fetch(`/api/vital/sync-recent-workouts?userId=${activeUser.id}`);
@@ -388,17 +419,24 @@ export function WearablesHub() {
   const userWearableStr = (activeUser.wearable || "").toLowerCase();
   const isGarminConnected = userWearableStr.includes("garmin");
   const isStravaConnected = userWearableStr.includes("strava");
+  const isSamsungConnected = userWearableStr.includes("samsung") || userWearableStr.includes("galaxy");
+  const isGoogleConnected = userWearableStr.includes("health connect") || userWearableStr.includes("google");
   const isAppleConnected = userWearableStr.includes("apple") || userWearableStr.includes("vital");
 
-  const connectedBrandId = isGarminConnected ? "garmin" : isStravaConnected ? "strava" : isAppleConnected ? "apple" : null;
+  const connectedBrandId = isGarminConnected
+    ? "garmin"
+    : isSamsungConnected
+    ? "samsung"
+    : isGoogleConnected
+    ? "google"
+    : isStravaConnected
+    ? "strava"
+    : isAppleConnected
+    ? "apple"
+    : null;
   const activeConnectedBrand = WEARABLE_BRANDS.find((b) => b.id === connectedBrandId) || WEARABLE_BRANDS[0];
 
   const handleConnectBrand = (brand: WearableBrand) => {
-    if (!isClubMember) {
-      clubModalStore.open();
-      toast.info("A sincronização de relógios para ganhar pontos por treino é exclusiva para assinantes do Clube Netfits.");
-      return;
-    }
     setConnectingBrand(brand);
   };
 
@@ -591,24 +629,13 @@ export function WearablesHub() {
                       Conectado
                     </span>
                   ) : isConnectable ? (
-                    isClubMember ? (
-                      <button
-                        type="button"
-                        onClick={() => handleConnectBrand(brand)}
-                        className="px-3 py-1.5 rounded-full bg-[#00A6E0] hover:bg-[#0094c9] text-white text-[11px] font-black transition active:scale-95 cursor-pointer shadow-sm"
-                      >
-                        Conectar
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleConnectBrand(brand)}
-                        className="px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-bold transition active:scale-95 cursor-pointer border border-zinc-700 flex items-center gap-1"
-                      >
-                        <Lock className="size-3 text-amber-400" />
-                        <span>Clube</span>
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      onClick={() => handleConnectBrand(brand)}
+                      className="px-3 py-1.5 rounded-full bg-[#00A6E0] hover:bg-[#0094c9] text-white text-[11px] font-black transition active:scale-95 cursor-pointer shadow-sm"
+                    >
+                      Conectar
+                    </button>
                   ) : (
                     <button
                       type="button"
@@ -641,7 +668,11 @@ export function WearablesHub() {
                   : connectingBrand.id === "strava"
                   ? "Strava API Direct OAuth"
                   : connectingBrand.id === "apple"
-                  ? "Apple Watch / Vital Hub"
+                  ? "Apple Watch / ROOK Connect"
+                  : connectingBrand.id === "samsung"
+                  ? "Samsung Galaxy / ROOK Connect"
+                  : connectingBrand.id === "google"
+                  ? "Health Connect / ROOK Connect"
                   : "Integração em Desenvolvimento"}
               </span>
               <button
@@ -669,6 +700,10 @@ export function WearablesHub() {
                   ? "A Netfits conectará diretamente com a API do Strava para importar suas corridas, pedaladas e treinos com dados de GPS e esforço."
                   : connectingBrand.id === "apple"
                   ? "A Netfits conecta diretamente ao Apple Health no seu iPhone via ROOK Connect para sincronizar seus treinos de musculação, corrida e funcionais mesmo em segundo plano."
+                  : connectingBrand.id === "samsung"
+                  ? "A Netfits lê os treinos do seu Samsung Galaxy Watch via Samsung Health e Health Connect (ROOK SDK) diretamente no aplicativo Android."
+                  : connectingBrand.id === "google"
+                  ? "A Netfits sincroniza seus treinos, passos, frequência cardíaca e sono diretamente do Google Health Connect no Android via ROOK Connect."
                   : `A sincronização oficial com ${connectingBrand.name} está em fase de homologação e será liberada em breve.`}
               </p>
             </div>
@@ -695,7 +730,7 @@ export function WearablesHub() {
                   <span className="font-mono text-[#FC4C02] font-bold">Strava Developers (Direto)</span>
                 </div>
               </div>
-            ) : connectingBrand.id === "apple" ? (
+            ) : connectingBrand.id === "apple" || connectingBrand.id === "samsung" || connectingBrand.id === "google" ? (
               <div className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-1 text-xs">
                 <div className="flex justify-between text-zinc-400">
                   <span>Protocolo</span>
@@ -703,7 +738,13 @@ export function WearablesHub() {
                 </div>
                 <div className="flex justify-between text-zinc-400">
                   <span>Ambiente</span>
-                  <span className="font-mono text-emerald-400 font-bold">Apple HealthKit Nativo</span>
+                  <span className="font-mono text-emerald-400 font-bold">
+                    {connectingBrand.id === "apple"
+                      ? "Apple HealthKit Nativo"
+                      : connectingBrand.id === "samsung"
+                      ? "Samsung Health & Health Connect"
+                      : "Android Health Connect Nativo"}
+                  </span>
                 </div>
               </div>
             ) : (
@@ -713,7 +754,7 @@ export function WearablesHub() {
                   Conexão em Desenvolvimento
                 </p>
                 <p className="text-[11px] text-zinc-300 leading-relaxed">
-                  Atualmente, as integrações ativas no Clube Netfits são <b>Garmin Connect™</b>, <b>Strava</b> e <b>Apple Watch</b>.
+                  Atualmente, as integrações ativas na Netfits são <b>Garmin Connect™</b>, <b>Samsung Galaxy</b>, <b>Android Health Connect</b>, <b>Apple Watch</b> e <b>Strava</b>.
                 </p>
               </div>
             )}
@@ -755,15 +796,19 @@ export function WearablesHub() {
                   Voltar
                 </button>
               </div>
-            ) : connectingBrand.id === "apple" ? (
+            ) : connectingBrand.id === "apple" || connectingBrand.id === "samsung" || connectingBrand.id === "google" ? (
               <div className="space-y-2 pt-1">
                 <button
                   type="button"
-                  onClick={handleOpenRook}
+                  onClick={(e) => handleOpenRook(e, connectingBrand.id)}
                   className="w-full py-3 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-[0.99] text-white font-black text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-md text-center border border-zinc-700"
                 >
                   <Watch className="size-4 text-lime-400" />
-                  Conectar Apple Watch via ROOK
+                  {connectingBrand.id === "apple"
+                    ? "Conectar Apple Watch via ROOK"
+                    : connectingBrand.id === "samsung"
+                    ? "Conectar Samsung Galaxy via ROOK"
+                    : "Conectar Health Connect via ROOK"}
                 </button>
                 <button
                   type="button"
