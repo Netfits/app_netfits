@@ -71,15 +71,15 @@ export function TermsModal({
 
           <h3 className="font-extrabold text-zinc-900 text-sm">4. Validade, Inatividade (12 Meses) e Estornos</h3>
           <p>
-            Os pontos possuem validade de 24 meses (ordem FEFO). Contas sem atividade física, login ou compras por <b>12 meses ininterruptos</b> expiram de pleno direito, após notificação prévia de <b>30 dias</b> (basta um login para reativar). Membros do Clube Netfits têm a expiração suspensa. Resgates cancelados sem culpa do usuário devolvem os pontos com nova validade de <b>60 dias</b> caso tenham expirado no período.
+            Os pontos possuem validade de 24 meses (ordem FEFO). Contas sem atividade física, login ou compras por <b>12 meses ininterruptos</b> expiram de pleno direito, após notificação prévia de <b>30 dias</b> (basta um login para reativar). Resgates cancelados sem culpa do usuário devolvem os pontos com nova validade de <b>60 dias</b> caso tenham expirado no período.
           </p>
 
-          <h3 className="font-extrabold text-zinc-900 text-sm">5. Biometria e Segurança em Pagamentos</h3>
+          <h3 className="font-extrabold text-zinc-900 text-sm">5. Biometria e Segurança</h3>
           <p>
-            O app utiliza biometria nativa do aparelho (Face ID/Touch ID) apenas para desbloqueio local, facultada alternativa por senha. <b>Pagamentos ao Programa são realizados exclusivamente dentro do aplicativo</b> (a Netfits nunca solicita Pix ou dados fora da plataforma).
+            O aplicativo Netfits v1.0 é <b>100% gratuito</b> e utiliza biometria nativa do aparelho (Face ID/Touch ID/Digital) apenas para desbloqueio local, facultada alternativa por senha. Compras de produtos físicos esportivos ocorrem exclusivamente no ambiente oficial do Shop parceiro Rock Encantech.
           </p>
 
-          <h3 className="font-extrabold text-zinc-900 text-sm">6. Tolerância Zero para Conteúdos Impróprios, Moderação em 24h & EULA (Apple Guideline 1.2)</h3>
+          <h3 className="font-extrabold text-zinc-900 text-sm">6. Tolerância Zero para Conteúdos Impróprios, Moderação em 24h &amp; EULA</h3>
           <div className="bg-red-50 p-3 rounded-2xl border border-red-200 text-xs text-red-950 space-y-2">
             <p>
               <b>Contrato de Licença de Usuário Final (EULA):</b> A Netfits adota <b>tolerância zero</b> contra qualquer forma de assédio, ódio, discriminação, difamação, nudez, violência, desinformação perigosa ou comportamento abusivo por parte de usuários.

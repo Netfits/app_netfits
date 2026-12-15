@@ -33,21 +33,23 @@ describe("HTTP Cache-Control & Deployment Freshness Gatekeeper (LL-014 / iOS WKW
     expect(storeCode).toMatch(/setTimeout\(\s*\(\)\s*=>\s*\{\s*this\.isAuthenticatingBiometrics\s*=\s*false/);
   });
 
-  it("4. auth-store.ts e shared-sandbox-store.ts DEVEM conter os usuários canônicos pré-registrados", () => {
+  it("4. Usuários canônicos devem ser preservados no servidor (SSOT) com autenticação server-side e ZERO PII hardcoded no bundle cliente", () => {
     const authPath = path.resolve(rootDir, "src", "lib", "auth-store.ts");
     const authCode = fs.readFileSync(authPath, "utf-8");
     const sbPath = path.resolve(rootDir, "src", "lib", "shared-sandbox-store.ts");
     const sbCode = fs.readFileSync(sbPath, "utf-8");
+    const seedPath = path.resolve(rootDir, "src", "server", "mock-seed-data.ts");
+    const seedCode = fs.readFileSync(seedPath, "utf-8");
 
-    // Mariana Fernanda Pizone
-    expect(authCode).toContain("user-1793802322018");
-    expect(authCode).toContain("maripizone@gmail.com");
-    expect(sbCode).toContain("user-1793802322018");
-    expect(sbCode).toContain("maripizone@gmail.com");
+    // Cliente deve usar autenticação server-side (/api/auth/login) e hidratação segura sem vazar senhas/CPFs
+    expect(authCode).toContain("/api/auth/login");
+    expect(sbCode).toContain("hydrateAuthenticatedUser");
+    expect(authCode).not.toContain("EXISTING_DATABASE_USERS");
+    expect(sbCode).not.toContain("INITIAL_USERS");
 
-    // Médicos Fibios (Dr. Franco e Dra. Isabella)
-    expect(authCode).toContain("user-1794018495670"); // Dra Isabella
-    expect(authCode).toContain("usr_franco_merici_gmail"); // Dr Franco
-    expect(sbCode).toContain("usr_franco_merici_gmail");
+    // Usuários canônicos de produção preservados no seed server-side (SSOT D1)
+    expect(seedCode).toContain("user-1793802322018");
+    expect(seedCode).toContain("maripizone@gmail.com");
+    expect(seedCode).toContain("usr_franco_merici_gmail");
   });
 });

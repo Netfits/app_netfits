@@ -344,14 +344,13 @@ function ProfilePage() {
     const freshUser = sharedSandboxStore.getActiveUser();
     setActiveUser(freshUser);
 
-    // Mantém credenciais sincronizadas no authStore para login e desbloqueio por senha
+    // Mantém perfil público sincronizado no authStore (sem credenciais no cliente)
     authStore.recordRegisteredUser({
       id: targetUserId,
       fullName: form.name.trim(),
       email: form.email.trim(),
       cpf: cleanCpf,
       phone: cleanPhone,
-      passwordHash: activeUser.passwordHash,
     });
 
     // Sincroniza imediatamente com o servidor para disponibilizar CPF e endereço estruturado para a Loja Oficial

@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { useWallet } from "@/lib/wallet-store";
 import { sharedSandboxStore } from "@/lib/shared-sandbox-store";
 import { getMkplaceStoreUrl, launchMkplaceShop } from "@/lib/integrations/mkplace-client";
+import { nativeBridge } from "@/lib/native-bridge";
 import { badgesStore } from "@/lib/badges-store";
 import { appLockStore } from "@/lib/app-lock-store";
 import { ProductDetailSheet, type DetailProduct } from "@/components/ProductDetailSheet";
@@ -329,8 +330,13 @@ function MarketEmbeddedPage() {
     });
   }, [selectedCategory, searchQuery]);
 
-  // Alterna para o modo de exibição embutido da Loja Oficial Completa da Rock Encantech
+  // No app mobile (iOS / Android — Guideline 3.1.3(e)), abre a loja física oficial via SFSafariViewController / Custom Tabs
+  // sem renderizar <iframe> remoto dentro do WebView principal.
   const handleOpenFullStore = async () => {
+    if (import.meta.env.VITE_MOBILE_BUILD === "true" || nativeBridge.isNativePlatform()) {
+      await handleOpenExternal();
+      return;
+    }
     setViewMode("web");
     setIsIframeLoading(true);
     if (!storeUrl) {
@@ -480,8 +486,8 @@ function MarketEmbeddedPage() {
         )}
       </div>
 
-      {/* 3. CONTEÚDO PRINCIPAL: MODO CATÁLOGO NATIVO OU LOJA WEB */}
-      {viewMode === "native" ? (
+      {/* 3. CONTEÚDO PRINCIPAL: MODO CATÁLOGO NATIVO OU LOJA WEB (somente Web Desktop) */}
+      {import.meta.env.VITE_MOBILE_BUILD === "true" || viewMode === "native" ? (
         <div className="px-4 py-4 space-y-4">
           {/* Banner Hero de Acesso à Loja Oficial Rock Encantech */}
           <div className="p-4 rounded-2xl bg-gradient-to-r from-purple-900/80 via-zinc-900 to-purple-950/80 border border-purple-500/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">

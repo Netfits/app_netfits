@@ -29,30 +29,31 @@ export function ForgotPasswordCard({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleStep1Submit = (e: React.FormEvent) => {
+  const handleStep1Submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!identifier.trim()) {
       setError("Por favor, digite seu E-mail, Celular ou CPF cadastrado.");
       return;
     }
 
-    const check = authStore.checkIdentifierExists(identifier);
-    if (!check.exists || !check.matchedUser) {
-      setError(`O e-mail ou dado "${identifier}" não foi localizado em nossa base. Verifique a digitação ou crie sua conta.`);
-      return;
-    }
-
+    setIsSubmitting(true);
     setError(null);
-    const targetEmail = check.matchedUser.email || (identifier.includes("@") ? identifier : "usuario@netfits.com.br");
-    const parts = targetEmail.split("@");
-    const masked = parts.length === 2 ? `${parts[0].slice(0, 2)}*****@${parts[1]}` : targetEmail;
+    try {
+      const check = await authStore.checkIdentifierOnServer(identifier);
+      if (!check.exists) {
+        setError(`O e-mail ou dado "${identifier}" não foi localizado em nossa base. Verifique a digitação ou crie sua conta.`);
+        return;
+      }
 
-    setMatchedUserName(check.matchedUser.fullName);
-    setMaskedEmail(masked);
-    setStep(2);
+      setMatchedUserName(check.firstName || "Atleta");
+      setMaskedEmail(check.maskedEmail || (identifier.includes("@") ? identifier : "seu e-mail cadastrado"));
+      setStep(2);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleResetPasswordSubmit = (e: React.FormEvent) => {
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -68,7 +69,7 @@ export function ForgotPasswordCard({ onClose }: { onClose: () => void }) {
 
     setIsSubmitting(true);
     try {
-      const res = authStore.resetUserPassword(identifier, newPassword);
+      const res = await authStore.resetPasswordOnServer(identifier, newPassword);
       if (!res.success) {
         setError(res.error || "Não foi possível redefinir a senha.");
         setIsSubmitting(false);
@@ -91,9 +92,8 @@ export function ForgotPasswordCard({ onClose }: { onClose: () => void }) {
 
   const handleSendEmailLink = () => {
     setError(null);
-    const check = authStore.checkIdentifierExists(identifier);
-    const targetEmail = check.matchedUser?.email || (identifier.includes("@") ? identifier : "");
-    const targetName = check.matchedUser?.fullName || matchedUserName || "Atleta";
+    const targetEmail = identifier.includes("@") ? identifier.trim() : "";
+    const targetName = matchedUserName || "Atleta";
     const resetToken = Math.random().toString(36).substring(2, 12);
     const resetLink = `https://www.netfits.com.br/auth?action=reset&token=${resetToken}`;
 

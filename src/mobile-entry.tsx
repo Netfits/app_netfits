@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "@tanstack/react-router";
-import { createRouter } from "./router";
+import { createMobileRouter } from "./mobile-router";
 import "./styles.css";
 
 const API_ORIGIN = "https://www.netfits.com.br";
@@ -51,7 +51,7 @@ if (typeof window !== "undefined" && typeof window.fetch === "function") {
   };
 }
 
-const router = createRouter();
+const router = createMobileRouter();
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

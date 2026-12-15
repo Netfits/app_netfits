@@ -23,6 +23,7 @@ export function SecurityLockOverlay() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isAuthenticatingBio, setIsAuthenticatingBio] = useState(false);
+  const [isCheckingPassword, setIsCheckingPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [showLgpdModal, setShowLgpdModal] = useState(false);
@@ -79,23 +80,28 @@ export function SecurityLockOverlay() {
     }
   };
 
-  const handlePasswordUnlock = (e: React.FormEvent) => {
+  const handlePasswordUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
     setIsAuthenticatingBio(false);
-    const res = appLockStore.unlockWithPassword(password);
-    if (res.success) {
-      sharedSandboxStore.setActiveUser(activeUser.id);
-      authStore.recordRegisteredUser({
-        id: activeUser.id,
-        fullName: activeUser.fullName,
-        email: activeUser.email || activeUser.identifier,
-        phone: activeUser.phone || "",
-        cpf: activeUser.cpf || "",
-        userCategory: (activeUser.userCategory as any) || (activeUser.type === "associado" ? "associado" : "atleta"),
-      });
-    } else if (!res.success && res.error) {
-      setErrorMessage(res.error);
+    setIsCheckingPassword(true);
+    try {
+      const res = await appLockStore.unlockWithPassword(password);
+      if (res.success) {
+        sharedSandboxStore.setActiveUser(activeUser.id);
+        authStore.recordRegisteredUser({
+          id: activeUser.id,
+          fullName: activeUser.fullName,
+          email: activeUser.email || activeUser.identifier,
+          phone: activeUser.phone || "",
+          cpf: activeUser.cpf || "",
+          userCategory: (activeUser.userCategory as any) || (activeUser.type === "associado" ? "associado" : "atleta"),
+        });
+      } else if (!res.success && res.error) {
+        setErrorMessage(res.error);
+      }
+    } finally {
+      setIsCheckingPassword(false);
     }
   };
 
@@ -228,9 +234,10 @@ export function SecurityLockOverlay() {
 
           <button
             type="submit"
-            className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:scale-98 text-zinc-300 font-semibold text-xs flex items-center justify-center gap-2 border border-zinc-800 transition cursor-pointer"
+            disabled={isCheckingPassword}
+            className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:scale-98 text-zinc-300 font-semibold text-xs flex items-center justify-center gap-2 border border-zinc-800 transition cursor-pointer disabled:opacity-60"
           >
-            <span>Desbloquear com Senha</span>
+            <span>{isCheckingPassword ? "Verificando..." : "Desbloquear com Senha"}</span>
             <ArrowRight className="size-3.5" />
           </button>
         </form>
@@ -253,7 +260,7 @@ export function SecurityLockOverlay() {
             onClick={() => setShowTermsModal(true)}
             className="text-purple-400 hover:text-purple-300 text-[11px] underline font-medium transition cursor-pointer flex items-center gap-1"
           >
-            <span>Termos & EULA (Apple 1.2)</span>
+            <span>Termos & EULA</span>
             {termsAcceptedAt && <span className="text-[10px] text-lime-400 font-bold" title="Consentimento ativo">✓</span>}
           </button>
           <span>&bull;</span>

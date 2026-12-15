@@ -75,7 +75,7 @@ export function ProfileLegalModal({
 
               <div className="bg-purple-950/30 border border-purple-800/40 p-3 rounded-2xl text-[11px] text-purple-200">
                 <p className="font-bold text-white mb-0.5">📌 Resumo Executivo das Regras:</p>
-                <p>Equivalência e limites de pontos constam da Tabela de Pontuação. Alterações que reduzam benefícios exigem aviso prévio de 30 dias. Pagamentos somente dentro do aplicativo.</p>
+                <p>O aplicativo Netfits v1.0 é 100% gratuito. Equivalência e limites de pontos constam da Tabela de Pontuação. Alterações que reduzam benefícios exigem aviso prévio de 30 dias.</p>
               </div>
 
               <div className="space-y-2.5 text-[11px] text-zinc-300">
@@ -85,13 +85,13 @@ export function ProfileLegalModal({
                 
                 <p><b>3. Tabela de Pontuação e Aviso Prévio:</b> As formas de ganho, tetos diários e bônus constam da Tabela de Pontuação no app. Alterações desfavoráveis são comunicadas com <b>30 (trinta) dias de antecedência</b>, sem atingir pontos já creditados.</p>
                 
-                <p><b>4. Inatividade e Validade:</b> Pontos válidos por 24 meses (ordem FEFO). Contas sem atividade física, login ou compras por <b>12 meses</b> expiram após aviso prévio de <b>30 dias</b> (basta 1 login para reativar). Membros do Clube Netfits têm a expiração suspensa durante a assinatura.</p>
+                <p><b>4. Inatividade e Validade:</b> Pontos válidos por 24 meses (ordem FEFO). Contas sem atividade, login ou compras por <b>12 meses</b> expiram após aviso prévio de <b>30 dias</b> (basta 1 login para reativar).</p>
                 
                 <p><b>5. Resgates e Devoluções:</b> Resgate cancelado sem culpa do usuário tem pontos devolvidos; se tiverem vencido no período, recebem nova validade de <b>60 dias</b>. Até 3 tentativas de entrega de produtos físicos.</p>
 
-                <p><b>6. Biometria e Identificação:</b> A biometria é utilizada exclusivamente no próprio dispositivo (Face ID/Touch ID) para desbloqueio local, facultada alternativa por senha. Para prevenção de fraudes, a Netfits pode solicitar documento com foto e códigos de confirmação.</p>
+                <p><b>6. Biometria e Identificação:</b> A biometria é utilizada exclusivamente no próprio dispositivo (Face ID/Touch ID/Digital) para desbloqueio local, facultada alternativa por senha. Para prevenção de fraudes, a Netfits pode solicitar documento com foto e códigos de confirmação.</p>
 
-                <p><b>7. Segurança nos Pagamentos:</b> Todos os pagamentos ocorrem estritamente dentro do aplicativo. A Netfits nunca envia links de pagamento ou Pix por WhatsApp, e-mail ou redes sociais.</p>
+                <p><b>7. Segurança em Compras Físicas:</b> O aplicativo Netfits v1.0 é 100% gratuito. Compras de produtos físicos esportivos ocorrem exclusivamente no ambiente oficial do Shop parceiro Rock Encantech. A Netfits nunca envia links de pagamento ou Pix por WhatsApp, e-mail ou redes sociais.</p>
 
                 <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-2.5 my-1.5 text-red-300">
                   <p className="font-bold text-white mb-1">8. Tolerância Zero para Conteúdos Impróprios & Moderação em 24h (EULA):</p>
@@ -145,7 +145,7 @@ export function ProfileLegalModal({
 
               <div className="bg-amber-950/30 border border-amber-800/40 p-3 rounded-2xl text-[11px] text-amber-200">
                 <p className="font-bold text-white mb-0.5">⭐ Critérios Oficiais de Acúmulo:</p>
-                <p>Ganhos por treinos com sensores, quizzes educativos, compras e assinatura do Clube Netfits. Alterações que reduzam benefícios têm aviso prévio de 30 dias.</p>
+                <p>Ganhos 100% gratuitos por quizzes educativos, indicações e compras de produtos físicos no Netfits Shop. Alterações que reduzam benefícios têm aviso prévio de 30 dias.</p>
               </div>
 
               <div className="space-y-2 text-[11px]">
@@ -155,14 +155,6 @@ export function ProfileLegalModal({
                     <span>Pontuação</span>
                   </div>
                   <div className="divide-y divide-zinc-800/50 bg-zinc-900/60">
-                    <div className="p-2 flex justify-between items-center">
-                      <div>
-                        <p className="font-bold text-zinc-200">Treino Validado (Wearables)</p>
-                        <p className="text-[10px] text-zinc-400">Membros do Clube (até 2/dia)</p>
-                      </div>
-                      <span className="font-extrabold text-lime-400">+20 nfs / treino</span>
-                    </div>
-
                     <div className="p-2 flex justify-between items-center">
                       <div>
                         <p className="font-bold text-zinc-200">Quiz Educativo (Netfits / Fibios)</p>

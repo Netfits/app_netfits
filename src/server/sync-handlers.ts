@@ -2,6 +2,8 @@ import { serverState } from "./server-state.ts";
 import { d1Service } from "./d1-service.ts";
 import { findUserByAnyIdentifier } from "./user-resolver.ts";
 import { realTimeLedgerSentinel } from "./ledger-sentinel.ts";
+import { sanitizeUserForClient } from "./auth-handlers.ts";
+import { hashPassword, isPbkdf2Hash } from "./password-crypto.ts";
 import { sendReferralCompletedEmail } from "../lib/emails/email-service.ts";
 import {
   fetchPersistentOrders,
@@ -274,11 +276,19 @@ export async function handleSyncRoutes(
             u.id = targetId;
 
             const existing = userMap.get(targetId) || found;
-            const merged = { ...existing };
+            const merged: any = { ...existing };
             for (const [key, val] of Object.entries(u)) {
               if (val !== undefined && val !== null && val !== "") {
-                (merged as any)[key] = val;
+                if (key === "passwordHash" && typeof val === "string") {
+                  merged.passwordHash = isPbkdf2Hash(val) ? val : await hashPassword(val);
+                } else {
+                  merged[key] = val;
+                }
               }
+            }
+            // Preserva hash existente no servidor caso o cliente novo não trafegue passwordHash
+            if (!merged.passwordHash && existing?.passwordHash) {
+              merged.passwordHash = existing.passwordHash;
             }
             if (u.address && (!merged.street || !merged.number || !merged.zipcode)) {
               const rawAddr = String(u.address);
@@ -396,9 +406,11 @@ export async function handleSyncRoutes(
           }
         }
 
-        // 4. PERSISTÊNCIA SECUNDÁRIA NO GIST (BACKUP ASSÍNCRONO / DR)
+        const sanitizedUsersForResponse = serverState.users.map((u) => sanitizeUserForClient(u));
+
+        // 4. PERSISTÊNCIA SECUNDÁRIA NO GIST (BACKUP ASSÍNCRONO / DR — SEM CREDENCIAIS)
         try {
-          await syncUsersAndTransactionsToCloud(serverState.users, serverState.transactions);
+          await syncUsersAndTransactionsToCloud(sanitizedUsersForResponse, serverState.transactions);
         } catch (err) {
           console.warn("[users-sync] CloudSync Warning:", err);
         }
@@ -406,8 +418,8 @@ export async function handleSyncRoutes(
         return new Response(
           JSON.stringify({
             success: true,
-            count: serverState.users.length,
-            users: serverState.users,
+            count: sanitizedUsersForResponse.length,
+            users: sanitizedUsersForResponse,
             transactions: serverState.transactions,
             transactionsCount: serverState.transactions.length,
             updatedAt: serverState.lastSyncTimestamp,
@@ -578,11 +590,13 @@ export async function handleSyncRoutes(
       }
     }
 
+    const sanitizedUsers = serverState.users.map((u) => sanitizeUserForClient(u));
+
     return new Response(
       JSON.stringify({
         success: true,
-        count: serverState.users.length,
-        users: serverState.users,
+        count: sanitizedUsers.length,
+        users: sanitizedUsers,
         transactions: serverState.transactions,
         transactionsCount: serverState.transactions.length,
         orders: sanitizedOrders,

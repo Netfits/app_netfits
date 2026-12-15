@@ -18,6 +18,14 @@ const config: CapacitorConfig = {
       "*.analytics.google.com"
     ]
   },
+  ios: {
+    includePlugins: [
+      "@aparajita/capacitor-biometric-auth",
+      "@capacitor/app",
+      "@capacitor/browser",
+      "@capacitor/keyboard"
+    ]
+  },
   plugins: {}
 };
 

@@ -22,13 +22,16 @@ function renameMobileHtmlPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_MOBILE_BUILD": JSON.stringify("true"),
+  },
   plugins: [
     tsconfigPaths(),
     tailwindcss(),
     react(),
     renameMobileHtmlPlugin(),
   ],
-  publicDir: "public",
+  publicDir: "public-mobile",
   build: {
     outDir: "dist-mobile",
     emptyOutDir: true,

@@ -18,6 +18,7 @@ import { handleVitalRoutes } from "./server/vital-handlers.ts";
 import { handleStravaRoutes } from "./server/strava-handlers.ts";
 import { handleRookRoutes } from "./server/rook-handlers.ts";
 import { handleFeedModerationRoutes } from "./server/feed-moderation-handlers.ts";
+import { handleAuthRoutes } from "./server/auth-handlers.ts";
 import {
   normalizeString,
   normalizeCpf,
@@ -84,6 +85,10 @@ export default {
     if (req.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
+
+    // 0. Server-Side Authentication Routes (/api/auth/login, /api/auth/register, /api/auth/verify-unlock, /api/auth/check-identifier, /api/auth/reset-password)
+    const authRes = await handleAuthRoutes(req, url, corsHeaders);
+    if (authRes) return authRes;
 
     // 1. Rock Encantech / Mkplace Routes (/customer/*, /loyalty/*, /points/*, /orders, /api/marketplace/mkplace/*)
     const rockRes = await handleRockRoutes(req, url, corsHeaders);

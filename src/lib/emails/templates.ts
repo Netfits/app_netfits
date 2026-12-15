@@ -253,15 +253,15 @@ export function renderWelcomeEmail(data: WelcomeEmailData): string {
                                 </tr>
                             </table>
 
-                            <!-- Em Breve: Clube & Wearables -->
+                            <!-- Ecossistema de Longevidade -->
                             <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #18181b; border: 1px dashed #3f3f46; border-radius: 12px; padding: 12px 14px;">
                                 <tr>
                                     <td>
                                         <div style="font-size: 11px; font-weight: 800; color: #C8F135; text-transform: uppercase; letter-spacing: 0.5px;">
-                                            ⚡ Em Breve • Lançamento Oficial (14 de Novembro)
+                                            ⚡ Longevidade Ativa • 100% Gratuito
                                         </div>
                                         <div style="font-size: 12px; color: #a1a1aa; margin-top: 4px; line-height: 1.4;">
-                                            Integração oficial de relógios (Apple Watch, Garmin e Strava via Terra API) e o Clube Netfits para pontuação diária por treinos validados.
+                                            Acompanhe conteúdos com curadoria médica da Fibios, responda quizzes pedagógicos e acumule pontos nfs para descontos no Shop oficial.
                                         </div>
                                     </td>
                                 </tr>

@@ -186,10 +186,15 @@ try {
   const blocksPhantomRefunds = rockCode.includes("hasProvenD1Spend") && rockCode.includes("BLOQUEIO ESTORNO FANTASMA");
   recordCheck("Disjuntor Anti-Estorno Fantasma na Integração com a Loja", blocksPhantomRefunds, "rock-handlers.ts só pode emitir estorno no D1 se houver débito comprovado no D1.");
 
-  // C. Carlos e Luisa devem ter saldos canônicos blindados contra regressão
-  const carlosHasFullBalance = mockSeedCode.includes('"nfsBalance": 4445') && storeCode.includes('"nfsBalance": 4445');
-  const luisaHasCanonicalBalance = mockSeedCode.includes('"nfsBalance": 10090') && storeCode.includes('"nfsBalance": 10090');
-  recordCheck("Blindagem Canônica Definitiva de Carlos (4.445) e Luisa (10.090)", carlosHasFullBalance && luisaHasCanonicalBalance, "Saldos canônicos de Carlos e Luisa devem estar protegidos contra regressões de seed.");
+  // C. Carlos e Luisa devem ter saldos canônicos blindados no SSOT servidor, com ZERO PII/senhas no bundle cliente (LGPD)
+  const carlosHasFullBalance = mockSeedCode.includes('"nfsBalance": 4445');
+  const luisaHasCanonicalBalance = mockSeedCode.includes('"nfsBalance": 10090');
+  const clientFreeOfHardcodedSecrets = !storeCode.includes("INITIAL_USERS") && !storeCode.includes("passwordHash");
+  recordCheck(
+    "Blindagem Canônica de Carlos (4.445) e Luisa (10.090) no Servidor + Zero PII/Senhas no Bundle Cliente (LGPD)",
+    carlosHasFullBalance && luisaHasCanonicalBalance && clientFreeOfHardcodedSecrets,
+    "Saldos canônicos devem permanecer protegidos no servidor (mock-seed-data.ts) e nunca expor INITIAL_USERS/passwordHash no bundle cliente."
+  );
 } catch (err) {
   recordCheck("Auditoria de Sincronização Imediata e Anti-Estorno", false, err.message);
 }

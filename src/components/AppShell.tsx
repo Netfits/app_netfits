@@ -78,15 +78,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   const isPublicRoute =
-    path === "/" ||
-    path === "/home" ||
-    path === "/auth" ||
-    path === "/admin" ||
-    path.startsWith("/associado") ||
-    path === "/faq" ||
-    path === "/contato" ||
-    path === "/parceiros" ||
-    path === "/download";
+    import.meta.env.VITE_MOBILE_BUILD === "true"
+      ? path === "/" || path === "/auth"
+      : path === "/" ||
+        path === "/home" ||
+        path === "/auth" ||
+        path === "/admin" ||
+        path.startsWith("/associado") ||
+        path === "/faq" ||
+        path === "/contato" ||
+        path === "/parceiros" ||
+        path === "/download";
 
   // 1. A tela de Cadastro / Login (/auth) é SEMPRE acessível e NUNCA bloqueada
   if (path === "/auth") {

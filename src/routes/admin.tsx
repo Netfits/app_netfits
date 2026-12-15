@@ -376,7 +376,7 @@ function AdminDashboardPage() {
     return () => clearInterval(timer);
   }, []);
 
-  const handleAdminLogin = (e: React.FormEvent) => {
+  const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanUser = adminUser.trim().toLowerCase();
     const cleanPass = adminPassword.trim();
@@ -386,17 +386,24 @@ function AdminDashboardPage() {
       return;
     }
 
-    if (
-      (cleanUser === "admin@netfits.com.br" || cleanUser === "diretoria@netfits.com.br") &&
-      (cleanPass === "Admin@2026" || cleanPass === "Netfits#2026")
-    ) {
-      setIsAuthenticated(true);
-      if (typeof window !== "undefined") {
-        sessionStorage.setItem("netfits_admin_authenticated", "true");
+    try {
+      const res = await fetch("/api/auth/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanUser, password: cleanPass }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setIsAuthenticated(true);
+        if (typeof window !== "undefined") {
+          sessionStorage.setItem("netfits_admin_authenticated", "true");
+        }
+        toast.success("Acesso administrativo executivo concedido!");
+      } else {
+        toast.error(data?.error || "Credenciais incorretas! Verifique o e-mail e a Senha Master.");
       }
-      toast.success("Acesso administrativo executivo concedido!");
-    } else {
-      toast.error("Credenciais incorretas! Verifique o e-mail e a Senha Master.");
+    } catch {
+      toast.error("Erro de conexão com o servidor de autenticação.");
     }
   };
 

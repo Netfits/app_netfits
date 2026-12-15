@@ -274,8 +274,8 @@ function AuthPage() {
 
     const calculatedAddress = `${street.trim()}, ${number.trim()}${complement.trim() ? ` (${complement.trim()})` : ""}${neighborhood.trim() ? ` - ${neighborhood.trim()}` : ""}, ${city.trim()} · ${shortState.trim().toUpperCase()}`;
 
-    // Tentar cadastrar no sharedSandboxStore com persistência de dados completos
-    const res = sharedSandboxStore.registerAthlete({
+    // Cadastro 100% Server-Side no Cloudflare D1 com hash criptográfico PBKDF2-SHA256
+    const res = await authStore.registerWithServer({
       fullName: fullName.trim(),
       email: email.trim(),
       phone: phone.trim(),
@@ -310,28 +310,8 @@ function AuthPage() {
       return;
     }
 
-    // Sucesso no cadastro: salvar também no authStore persistido
+    // Sucesso no cadastro: registrar consentimento local e sincronizar MGM se aplicável
     if (res.user) {
-      authStore.recordRegisteredUser({
-        id: res.user.id,
-        fullName: res.user.fullName,
-        email: res.user.email || email.trim(),
-        phone: res.user.phone || phone.trim(),
-        cpf: res.user.cpf || cpf.trim(),
-        birthDate: birthDate.trim(),
-        zipcode: zipcode.trim(),
-        street: street.trim(),
-        number: number.trim(),
-        complement: complement.trim(),
-        neighborhood: neighborhood.trim(),
-        city: city.trim(),
-        state: state.trim(),
-        shortState: shortState.trim().toUpperCase(),
-        address: calculatedAddress,
-        passwordHash: password.trim(),
-        userCategory: "atleta",
-        registeredAt: res.user.registeredAt,
-      });
       saveLegalConsent(res.user.id, {
         termsAcceptedAt: res.user.termsAcceptedAt || acceptedTermsAt || new Date().toISOString(),
         termsVersion: "1.2",
@@ -340,16 +320,15 @@ function AuthPage() {
       });
       passkeyService.registerPasskey(res.user.id, res.user.fullName, res.user.email || email);
 
-      // Sincronização atômica OBRIGATÓRIA antes de qualquer navegação
+      // Sincronização atômica OBRIGATÓRIA antes de qualquer navegação (LL-011 — processa MGM se indicado)
       try {
-        const welcomeTx = sharedSandboxStore.getTransactions().find(t => t.userId === res.user?.id && t.category === "welcome");
         await fetch("/api/users-sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           keepalive: true,
-          body: JSON.stringify({ 
+          body: JSON.stringify({
             user: res.user,
-            transactions: welcomeTx ? [welcomeTx] : []
+            transactions: [],
           }),
         });
       } catch (err) {
@@ -375,7 +354,7 @@ function AuthPage() {
     navigate({ to: "/feed" });
   };
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -394,7 +373,7 @@ function AuthPage() {
       return;
     }
 
-    const res = authStore.loginUser(cleanIdentifier, password);
+    const res = await authStore.loginWithServer(cleanIdentifier, password);
     if (!res.success) {
       setFormError(res.error || "Dados incorretos.");
       toast.error(res.error || "Dados incorretos.");
@@ -1179,9 +1158,14 @@ function AuthPage() {
                 const cleanIdentifier = loginIdentifier.trim();
                 let targetId: string | undefined;
                 if (cleanIdentifier) {
-                  const check = authStore.checkIdentifierExists(cleanIdentifier);
-                  if (check.exists && check.matchedUser) {
-                    targetId = check.matchedUser.id;
+                  const cleanLower = cleanIdentifier.toLowerCase();
+                  const localMatch = authStore.getStoredUsers().find(
+                    (u) =>
+                      (u.email && u.email.toLowerCase() === cleanLower) ||
+                      (u.cpf && u.cpf.replace(/\D/g, "") === cleanIdentifier.replace(/\D/g, ""))
+                  );
+                  if (localMatch) {
+                    targetId = localMatch.id;
                   }
                 }
 

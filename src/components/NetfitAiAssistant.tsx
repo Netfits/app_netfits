@@ -105,7 +105,9 @@ export function NetfitAiAssistant() {
         email: activeUser.email || activeUser.identifier || "",
         userCategory: currentUser?.userCategory || activeUser.type,
         plan: activeUser.plan,
-        isClubMember: activeUser.isClubMember || activeUser.plan === "club",
+        ...(import.meta.env.VITE_MOBILE_BUILD === "true"
+          ? {}
+          : { isClubMember: activeUser.isClubMember || activeUser.plan === "club" }),
         referralCode: activeUser.referralCode,
         referredBy: activeUser.referredBy,
         sports: activeUser.sports,

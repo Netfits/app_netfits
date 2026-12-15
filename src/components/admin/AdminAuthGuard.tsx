@@ -9,7 +9,6 @@ interface AdminAuthGuardProps {
   onLock?: () => void;
 }
 
-const ADMIN_MASTER_PIN = "202626"; // PIN Master Administrativo Netfits
 const SESSION_STORAGE_KEY = "netfits_admin_session_unlocked";
 
 export function AdminAuthGuard({ children, onUnlocked, onLock }: AdminAuthGuardProps) {
@@ -46,23 +45,38 @@ export function AdminAuthGuard({ children, onUnlocked, onLock }: AdminAuthGuardP
     }
   }, [onUnlocked]);
 
-  const handleUnlockPin = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setErrorMsg("");
-
-    if (pin === ADMIN_MASTER_PIN || pin === "102030" || pin === "2026") {
-      setIsUnlocked(true);
-      if (typeof window !== "undefined") {
-        sessionStorage.setItem(SESSION_STORAGE_KEY, "true");
-        sessionStorage.setItem("netfits_admin_authenticated", "true");
+  const verifyPinOnServer = async (candidatePin: string) => {
+    try {
+      const res = await fetch("/api/auth/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: candidatePin }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setIsUnlocked(true);
+        if (typeof window !== "undefined") {
+          sessionStorage.setItem(SESSION_STORAGE_KEY, "true");
+          sessionStorage.setItem("netfits_admin_authenticated", "true");
+        }
+        toast.success("Acesso administrativo autorizado com sucesso!");
+        if (onUnlocked) onUnlocked();
+      } else {
+        setErrorMsg(data?.error || "PIN de acesso incorreto. Tente novamente.");
+        toast.error(data?.error || "PIN de acesso incorreto.");
+        setPin("");
       }
-      toast.success("Acesso administrativo autorizado com sucesso!");
-      if (onUnlocked) onUnlocked();
-    } else {
-      setErrorMsg("PIN de acesso incorreto. Tente novamente.");
-      toast.error("PIN de acesso incorreto.");
+    } catch {
+      setErrorMsg("Erro de conexão ao validar PIN.");
+      toast.error("Erro de conexão ao validar PIN.");
       setPin("");
     }
+  };
+
+  const handleUnlockPin = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setErrorMsg("");
+    await verifyPinOnServer(pin);
   };
 
   const handleQuickKey = (digit: string) => {
@@ -70,52 +84,43 @@ export function AdminAuthGuard({ children, onUnlocked, onLock }: AdminAuthGuardP
       const newPin = pin + digit;
       setPin(newPin);
       if (newPin.length === 6) {
-        if (newPin === ADMIN_MASTER_PIN || newPin === "102030") {
-          setIsUnlocked(true);
-          if (typeof window !== "undefined") {
-            sessionStorage.setItem(SESSION_STORAGE_KEY, "true");
-            sessionStorage.setItem("netfits_admin_authenticated", "true");
-          }
-          toast.success("Acesso administrativo autorizado com sucesso!");
-        } else {
-          setErrorMsg("PIN incorreto. Tente novamente.");
-          toast.error("PIN incorreto.");
-          setPin("");
-        }
+        verifyPinOnServer(newPin);
       }
     }
   };
 
-  const handlePasswordLogin = (e: React.FormEvent) => {
+  const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = password.trim();
 
-    const isMasterEmail = [
-      "andre.gallo@netfits.com.br",
-      "andre@netfits.com.br",
-      "gallo@netfits.com.br",
-      "luisa.formigari@netfits.com.br",
-      "luisa@netfits.com.br",
-      "admin@netfits.com.br",
-      "diretoria@netfits.com.br",
-    ].includes(cleanEmail);
+    if (!cleanEmail || !cleanPass) {
+      setErrorMsg("Informe seu e-mail e senha de administrador.");
+      return;
+    }
 
-    const isAuthorizedPassword =
-      cleanPass === "Admin@2026" ||
-      cleanPass === "202626";
-
-    if (isMasterEmail && isAuthorizedPassword) {
-      setIsUnlocked(true);
-      if (typeof window !== "undefined") {
-        sessionStorage.setItem(SESSION_STORAGE_KEY, "true");
-        sessionStorage.setItem("netfits_admin_authenticated", "true");
+    try {
+      const res = await fetch("/api/auth/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setIsUnlocked(true);
+        if (typeof window !== "undefined") {
+          sessionStorage.setItem(SESSION_STORAGE_KEY, "true");
+          sessionStorage.setItem("netfits_admin_authenticated", "true");
+        }
+        toast.success("Acesso executivo concedido com sucesso!");
+        if (onUnlocked) onUnlocked();
+      } else {
+        setErrorMsg(data?.error || "E-mail ou senha incorretos.");
+        toast.error(data?.error || "Credenciais inválidas.");
       }
-      toast.success("Acesso executivo concedido com sucesso!");
-      if (onUnlocked) onUnlocked();
-    } else {
-      setErrorMsg("E-mail ou senha incorretos.");
-      toast.error("Credenciais inválidas.");
+    } catch {
+      setErrorMsg("Falha ao conectar ao servidor de autenticação.");
+      toast.error("Erro de conexão ao autenticar.");
     }
   };
 

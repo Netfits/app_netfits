@@ -104,7 +104,10 @@ class TokenOptimizerService {
     const user = context.user;
     const nfsBalance = context.nfsBalance ?? 0;
     const firstName = user?.fullName ? user.fullName.split(" ")[0] : "Atleta";
-    const isMember = user?.isClubMember || user?.plan === "club";
+    const isMember =
+      import.meta.env.VITE_MOBILE_BUILD === "true"
+        ? false
+        : Boolean(user?.isClubMember || user?.plan === "club");
 
     // [CONCIERGE NETFITS] A. Dúvidas sobre pontos de compras, cashback não creditado ou status de pedidos
     const isOrderSupportQuery =
@@ -170,7 +173,7 @@ class TokenOptimizerService {
 
       return {
         handled: true,
-        text: `Fala ${firstName}! As compras realizadas no Netfits Shop geram **${params.nfsEarnedPerBrlSpent || 4.0} netfits por R$ 1,00 gasto** (ou **4,8 nfs/R$** para membros do Clube Netfits). O crédito de pontos ocorre automaticamente assim que a adquirente da loja parceira aprova a transação e o pagamento é compensado.\n\nSe você concluiu uma compra e os pontos ainda não apareceram no cabeçalho do app, toque no botão abaixo para puxar a atualização mais recente do banco de dados central!`,
+        text: `Fala ${firstName}! As compras realizadas no Netfits Shop geram **${params.nfsEarnedPerBrlSpent || 4.0} netfits por R$ 1,00 gasto**. O crédito de pontos ocorre automaticamente assim que a adquirente da loja parceira aprova a transação e o pagamento é compensado.\n\nSe você concluiu uma compra e os pontos ainda não apareceram no cabeçalho do app, toque no botão abaixo para puxar a atualização mais recente do banco de dados central!`,
         actionLabel: "🔄 Sincronizar Meu Saldo Agora",
         actionType: "sync_wallet",
         source: "deterministic_fast_path",
@@ -277,17 +280,31 @@ class TokenOptimizerService {
 
     // 4. Planos e Gratuidade (Versão 1.0 — 100% Gratuita)
     if (
-      q.includes("club") ||
-      q.includes("clube") ||
-      q.includes("assinatura") ||
-      q.includes("mensalidade") ||
-      q.includes("plano")
+      import.meta.env.VITE_MOBILE_BUILD !== "true" &&
+      (q.includes("club") ||
+        q.includes("clube") ||
+        q.includes("assinatura") ||
+        q.includes("mensalidade") ||
+        q.includes("plano"))
     ) {
       this.recordHit(AVERAGE_TOKENS_PER_CONVERSATION);
 
       return {
         handled: true,
         text: `O aplicativo **Netfits é 100% gratuito**! Todos os recursos — Feed educativo com curadoria médica da Fibios, Quizzes pedagógicos (+5 a +10 nfs), programa de indicação (+50 nfs), carteira de pontos e acesso completo ao Netfits Shop (4 nfs por R$ 1,00 gasto em produtos físicos) — estão liberados sem nenhuma assinatura ou cobrança mensal.`,
+        actionLabel: "Explorar o Feed Educativo",
+        route: "/feed",
+        source: "deterministic_fast_path",
+        tokensSaved: AVERAGE_TOKENS_PER_CONVERSATION,
+      };
+    }
+
+    if (import.meta.env.VITE_MOBILE_BUILD === "true" && q.includes("plano")) {
+      this.recordHit(AVERAGE_TOKENS_PER_CONVERSATION);
+
+      return {
+        handled: true,
+        text: `O aplicativo **Netfits é 100% gratuito**! Todos os recursos — Feed educativo com curadoria médica da Fibios, Quizzes pedagógicos (+5 a +10 nfs), programa de indicação (+50 nfs), carteira de pontos e acesso completo ao Netfits Shop (4 nfs por R$ 1,00 gasto em produtos físicos) — estão liberados gratuitamente.`,
         actionLabel: "Explorar o Feed Educativo",
         route: "/feed",
         source: "deterministic_fast_path",
@@ -472,13 +489,14 @@ class TokenOptimizerService {
       };
     }
 
-    // 12. Associados Credenciados & Profissionais da Saúde (B2B)
+    // 12. Associados Credenciados & Profissionais da Saúde (B2B — apenas Web)
     if (
-      q.includes("associado") ||
-      q.includes("prescritor") ||
-      q.includes("repasse") ||
-      q.includes("parceiro") ||
-      q.includes("selo roxo")
+      import.meta.env.VITE_MOBILE_BUILD !== "true" &&
+      (q.includes("associado") ||
+        q.includes("prescritor") ||
+        q.includes("repasse") ||
+        q.includes("parceiro") ||
+        q.includes("selo roxo"))
     ) {
       this.recordHit(AVERAGE_TOKENS_PER_CONVERSATION);
       const sharePct = params.associadoShareOfNetfitsRevenuePct || 10.0;

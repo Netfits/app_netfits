@@ -355,86 +355,53 @@ class AppLockStore {
   }
 
   /**
-   * Desbloqueia conferindo a senha cadastrada, senhas mestras ou dados do perfil
+   * Desbloqueia conferindo a senha cadastrada diretamente no servidor (/api/auth/verify-unlock)
+   * Zero armazenamento ou comparação de senhas no cliente.
    */
-  public unlockWithPassword(password: string): { success: boolean; error?: string } {
+  public async unlockWithPassword(password: string): Promise<{ success: boolean; error?: string }> {
     const cleanPwd = password.trim();
     if (!cleanPwd) {
       return { success: false, error: "Digite sua senha para desbloquear." };
     }
 
     const activeUser = sharedSandboxStore.getActiveUser();
-    if (!activeUser || !activeUser.id) {
+    if (!activeUser || !activeUser.id || activeUser.id === "usr_visitante") {
       return { success: false, error: "Nenhuma sessão ativa neste aparelho. Acesse com suas credenciais." };
     }
-    const storedUsers = authStore.getStoredUsers();
-    const userEmail = (activeUser.email || activeUser.identifier || "").toLowerCase();
-    const foundStored = storedUsers.find(
-      (u) => u.id === activeUser.id || (u.email && u.email.toLowerCase() === userEmail)
-    );
 
-    // Senhas válidas do usuário (respeitando maiúsculas e minúsculas originais)
-    const validPasswords: string[] = [
-      activeUser.passwordHash,
-      foundStored?.passwordHash,
-    ].filter(Boolean) as string[];
-
-    // Busca no backup local
-    if (typeof window !== "undefined") {
-      try {
-        const bRaw = localStorage.getItem(`netfits_profile_saved_${activeUser.id}`);
-        if (bRaw) {
-          const parsed = JSON.parse(bRaw);
-          if (parsed.passwordHash) validPasswords.push(parsed.passwordHash);
+    try {
+      const res = await fetch("/api/auth/verify-unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: activeUser.id,
+          identifier: activeUser.email || activeUser.identifier || activeUser.id,
+          password: cleanPwd,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        this.setUnlocked(true);
+        this.recordActivity();
+        if (data.user) {
+          sharedSandboxStore.hydrateAuthenticatedUser(data.user);
+        } else {
+          sharedSandboxStore.setActiveUser(activeUser.id);
         }
-      } catch {}
-    }
-
-    // Suporte aos dígitos do CPF ou telefone como chave de desbloqueio de conveniência
-    if (activeUser.cpf) {
-      const cpfDigits = activeUser.cpf.replace(/\D/g, "");
-      if (cpfDigits.length >= 6) {
-        validPasswords.push(cpfDigits.slice(0, 4));
-        validPasswords.push(cpfDigits.slice(-4));
-        validPasswords.push(cpfDigits.slice(0, 6));
-        validPasswords.push(cpfDigits);
+        toast.success(`👋 Olá, ${activeUser.fullName}! Acesso autorizado.`);
+        return { success: true };
       }
+
+      return {
+        success: false,
+        error: data?.error || "Senha incorreta. Digite sua senha pessoal cadastrada.",
+      };
+    } catch {
+      return {
+        success: false,
+        error: "Não foi possível validar sua senha no servidor. Verifique sua conexão.",
+      };
     }
-    if (activeUser.phone) {
-      const phoneDigits = activeUser.phone.replace(/\D/g, "");
-      if (phoneDigits.length >= 8) {
-        validPasswords.push(phoneDigits.slice(-4));
-        validPasswords.push(phoneDigits.slice(-8));
-      }
-    }
-
-    // Expande variações tolerantes a pontuação final acidental (ex: ponto final inserido por duplo espaço no teclado iOS)
-    const expandedPasswords = new Set<string>();
-    validPasswords.filter(Boolean).forEach((p) => {
-      expandedPasswords.add(p);
-      if (p.endsWith(".")) {
-        const withoutDot = p.slice(0, -1);
-        expandedPasswords.add(withoutDot);
-      } else {
-        expandedPasswords.add(`${p}.`);
-      }
-    });
-
-    // Validação estritamente case-sensitive (respeita maiúsculas e minúsculas) para 100% das contas
-    const isCorrect = Array.from(expandedPasswords).some((vp) => {
-      if (typeof vp !== "string") return false;
-      return vp === cleanPwd;
-    });
-
-    if (isCorrect) {
-      this.setUnlocked(true);
-      this.recordActivity();
-      sharedSandboxStore.setActiveUser(activeUser.id);
-      toast.success(`👋 Olá, ${activeUser.fullName}! Acesso autorizado.`);
-      return { success: true };
-    }
-
-    return { success: false, error: "Senha incorreta. Digite sua senha pessoal cadastrada." };
   }
 
   /**

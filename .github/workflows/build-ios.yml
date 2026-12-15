@@ -9,7 +9,7 @@ on:
 jobs:
   build-ios:
     name: Build, Sign & Upload to TestFlight
-    runs-on: macos-latest
+    runs-on: macos-15
     permissions:
       contents: write
       actions: read
@@ -35,16 +35,23 @@ jobs:
         run: |
           bundle install
 
-      - name: Select Xcode
+      - name: Select Pinned Xcode Version
+        env:
+          PREFERRED_XCODE: "/Applications/Xcode_16.4.app"
         run: |
           echo "Available Xcode installations:"
           ls -d /Applications/Xcode*.app || true
-          LATEST_XCODE=$(find /Applications -maxdepth 1 -name "Xcode*.app" | sort -V | tail -n 1)
-          if [ -n "$LATEST_XCODE" ]; then
-            echo "Selecting $LATEST_XCODE"
-            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          elif [ -d "/Applications/Xcode.app" ]; then
-            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          if [ -d "$PREFERRED_XCODE" ]; then
+            echo "Selecting pinned $PREFERRED_XCODE"
+            sudo xcode-select -s "$PREFERRED_XCODE/Contents/Developer"
+          else
+            FALLBACK_XCODE=$(find /Applications -maxdepth 1 -name "Xcode_16*.app" | sort -V | tail -n 1)
+            if [ -n "$FALLBACK_XCODE" ]; then
+              echo "Selecting fallback Xcode 16: $FALLBACK_XCODE"
+              sudo xcode-select -s "$FALLBACK_XCODE/Contents/Developer"
+            else
+              sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+            fi
           fi
           xcode-select -p
           xcodebuild -version
@@ -57,13 +64,14 @@ jobs:
       - name: Build Mobile Local SPA Bundle (dist-mobile)
         run: npm run build:mobile
 
-      - name: Sync Capacitor iOS
+      - name: Sync Capacitor iOS & Audit Bundle (12 Gates)
         run: |
           npx cap sync ios --verbose || echo "Proceeding with committed native assets"
           node scripts/patch-ios-spm.cjs
           if [ ! -f "ios/App/App/config.xml" ]; then
             echo "<widget version=\"1.0.0\" xmlns=\"http://www.w3.org/ns/widgets\" xmlns:cdv=\"http://cordova.apache.org/ns/1.0\"><access origin=\"*\" /></widget>" > ios/App/App/config.xml
           fi
+          node scripts/ios-release-gatekeeper.mjs
 
       - name: Download P12 Distribution Certificate
         continue-on-error: true
@@ -115,6 +123,14 @@ jobs:
           name: netfits-apple-distribution-p12
           path: /tmp/netfits-apple-distribution.p12
           retention-days: 90
+
+      - name: Audit Final Signed IPA Artifact (12 Gates)
+        if: success()
+        run: |
+          IPA_FILE=$(ls ios/App/build/*.ipa | head -n 1)
+          if [ -n "$IPA_FILE" ]; then
+            node scripts/ios-release-gatekeeper.mjs --ipa "$IPA_FILE"
+          fi
 
       - name: Upload IPA Artifact
         if: always()

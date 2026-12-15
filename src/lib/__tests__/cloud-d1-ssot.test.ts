@@ -6,8 +6,44 @@ import { wallet } from "@/lib/wallet-store";
 
 describe("Cloudflare D1-First & Zero-Client-Authority Architecture (SSOT Guard)", () => {
   beforeEach(() => {
-    // Simula inicialização limpa (usuário André Gallo)
-    sharedSandboxStore.setActiveUser("usr_andre");
+    // Simula hidratação autenticada vinda do SSOT central (Cloudflare D1)
+    sharedSandboxStore.hydrateAuthenticatedUser({
+      id: "usr_andre",
+      fullName: "André Gallo",
+      email: "aacgallo@hotmail.com",
+      type: "admin",
+      nfsBalance: 854,
+      referralCode: "GALLO-NETFITS",
+    });
+    const state = sharedSandboxStore.getState();
+    if (!state.quizCompletions.some((c) => c.userId === "usr_andre" && c.quizId === "quiz-sponsor-mizuno-cap")) {
+      state.quizCompletions.push({
+        id: "qc-usr_andre-quiz-sponsor-mizuno-cap",
+        userId: "usr_andre",
+        quizId: "quiz-sponsor-mizuno-cap",
+        postTitle: "Mizuno Running — Termorregulação",
+        pointsAwarded: 10,
+        completedAt: "2026-10-27T16:50:00.000Z",
+      });
+    }
+    if (!state.userBadges.some((b) => b.userId === "usr_andre" && b.badgeId === "pioneiro")) {
+      state.userBadges.push(
+        {
+          id: "bdg-usr_andre-pioneiro",
+          userId: "usr_andre",
+          badgeId: "pioneiro",
+          unlockedAt: "2026-10-05T00:00:00Z",
+          rewardNfs: 25,
+        },
+        {
+          id: "bdg-usr_andre-perfil_verificado",
+          userId: "usr_andre",
+          badgeId: "perfil_verificado",
+          unlockedAt: "2026-10-05T00:00:00Z",
+          rewardNfs: 30,
+        }
+      );
+    }
   });
 
   it("1. Quizzes concluídos persistem e são reconhecidos mesmo se localStorage estiver completamente limpo", () => {
