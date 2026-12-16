@@ -1220,6 +1220,194 @@ export class D1Service {
       return { totalEvents: 0, totalActivities: 0, lastReceivedAt: null };
     }
   }
+
+  /**
+   * Garante a existência da tabela order_email_logs no D1 (aditiva e idempotente)
+   * SSOT de auditoria e trava anti-duplicidade de e-mails de pedidos Rock/Mkplace
+   */
+  public async ensureOrderEmailLogsTable(): Promise<boolean> {
+    if (!this.isAvailable()) return false;
+    try {
+      await this.db
+        .prepare(
+          `CREATE TABLE IF NOT EXISTS order_email_logs (
+            id TEXT PRIMARY KEY,
+            orderRef TEXT NOT NULL,
+            emailType TEXT NOT NULL,
+            recipient TEXT NOT NULL,
+            resendId TEXT,
+            status TEXT NOT NULL DEFAULT 'SENDING',
+            errorMessage TEXT,
+            sentAt TEXT NOT NULL,
+            UNIQUE(orderRef, emailType)
+          )`
+        )
+        .run();
+      return true;
+    } catch (err) {
+      console.warn("[D1Service.ensureOrderEmailLogsTable] Erro:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Retorna o histórico de envios de e-mails de um pedido no D1
+   */
+  public async getOrderEmailLogs(orderRef: string): Promise<
+    Array<{
+      id: string;
+      orderRef: string;
+      emailType: string;
+      recipient: string;
+      resendId?: string | null;
+      status: string;
+      errorMessage?: string | null;
+      sentAt: string;
+    }>
+  > {
+    if (!this.isAvailable() || !orderRef) return [];
+    try {
+      await this.ensureOrderEmailLogsTable();
+      const res = await this.db
+        .prepare("SELECT * FROM order_email_logs WHERE orderRef = ? ORDER BY sentAt DESC")
+        .bind(String(orderRef).trim())
+        .all();
+      return (res?.results || []) as any[];
+    } catch (err) {
+      console.warn("[D1Service.getOrderEmailLogs] Erro:", err);
+      return [];
+    }
+  }
+
+  /**
+   * Adquire trava atômica no D1 antes de disparar um e-mail transacional de pedido.
+   * - Impede reenvios se já estiver 'SENT'.
+   * - Impede corrida concorrente entre webhooks paralelos se estiver 'SENDING' nos últimos 60s.
+   * - Permite retentativa legítima se tentativa anterior registrou 'FAILED' ou lock expirado (>60s).
+   */
+  public async claimOrderEmailSend(
+    orderRef: string,
+    emailType: "order_confirmed" | "cashback_credited" | "nps_survey",
+    recipient: string
+  ): Promise<{ claimed: boolean; alreadySent: boolean; existingStatus?: string }> {
+    if (!this.isAvailable() || !orderRef) {
+      return { claimed: true, alreadySent: false };
+    }
+    try {
+      await this.ensureOrderEmailLogsTable();
+      const cleanRef = String(orderRef).trim();
+      const now = new Date().toISOString();
+      const staleCutoff = new Date(Date.now() - 60_000).toISOString();
+      const logId = `em-${cleanRef}-${emailType}`;
+
+      const existing = await this.db
+        .prepare("SELECT status, sentAt FROM order_email_logs WHERE orderRef = ? AND emailType = ? LIMIT 1")
+        .bind(cleanRef, emailType)
+        .first();
+
+      if (existing) {
+        if (existing.status === "SENT") {
+          return { claimed: false, alreadySent: true, existingStatus: "SENT" };
+        }
+        if (existing.status === "SENDING" && existing.sentAt && String(existing.sentAt) > staleCutoff) {
+          return { claimed: false, alreadySent: false, existingStatus: "SENDING" };
+        }
+        const upd = await this.db
+          .prepare(
+            `UPDATE order_email_logs
+             SET status = 'SENDING', recipient = ?, errorMessage = NULL, sentAt = ?
+             WHERE orderRef = ? AND emailType = ? AND status != 'SENT'`
+          )
+          .bind(recipient, now, cleanRef, emailType)
+          .run();
+        const changed = Number(upd?.meta?.changes ?? 1);
+        return { claimed: changed > 0, alreadySent: changed === 0, existingStatus: existing.status };
+      }
+
+      const ins = await this.db
+        .prepare(
+          `INSERT INTO order_email_logs (id, orderRef, emailType, recipient, status, sentAt)
+           VALUES (?, ?, ?, ?, 'SENDING', ?)
+           ON CONFLICT(orderRef, emailType) DO NOTHING`
+        )
+        .bind(logId, cleanRef, emailType, recipient, now)
+        .run();
+      const inserted = Number(ins?.meta?.changes ?? 1);
+      if (inserted > 0) {
+        return { claimed: true, alreadySent: false };
+      }
+      return { claimed: false, alreadySent: true, existingStatus: "CONCURRENT" };
+    } catch (err) {
+      console.warn("[D1Service.claimOrderEmailSend] Erro:", err);
+      return { claimed: true, alreadySent: false };
+    }
+  }
+
+  /**
+   * Confirma o envio bem-sucedido de um e-mail transacional de pedido no D1 (SSOT)
+   */
+  public async markOrderEmailSent(
+    orderRef: string,
+    emailType: "order_confirmed" | "cashback_credited" | "nps_survey",
+    recipient: string,
+    resendId?: string | null
+  ): Promise<void> {
+    if (!this.isAvailable() || !orderRef) return;
+    try {
+      await this.ensureOrderEmailLogsTable();
+      const cleanRef = String(orderRef).trim();
+      const now = new Date().toISOString();
+      const logId = `em-${cleanRef}-${emailType}`;
+      await this.db
+        .prepare(
+          `INSERT INTO order_email_logs (id, orderRef, emailType, recipient, resendId, status, errorMessage, sentAt)
+           VALUES (?, ?, ?, ?, ?, 'SENT', NULL, ?)
+           ON CONFLICT(orderRef, emailType) DO UPDATE SET
+             recipient = excluded.recipient,
+             resendId = COALESCE(excluded.resendId, order_email_logs.resendId),
+             status = 'SENT',
+             errorMessage = NULL,
+             sentAt = excluded.sentAt`
+        )
+        .bind(logId, cleanRef, emailType, recipient, resendId || null, now)
+        .run();
+    } catch (err) {
+      console.warn("[D1Service.markOrderEmailSent] Erro:", err);
+    }
+  }
+
+  /**
+   * Registra falha de envio de e-mail transacional de pedido no D1 para auditoria e retentativa controlada
+   */
+  public async markOrderEmailFailed(
+    orderRef: string,
+    emailType: "order_confirmed" | "cashback_credited" | "nps_survey",
+    recipient: string,
+    errorMessage: string
+  ): Promise<void> {
+    if (!this.isAvailable() || !orderRef) return;
+    try {
+      await this.ensureOrderEmailLogsTable();
+      const cleanRef = String(orderRef).trim();
+      const now = new Date().toISOString();
+      const logId = `em-${cleanRef}-${emailType}`;
+      const safeMsg = String(errorMessage || "Erro desconhecido").slice(0, 500);
+      await this.db
+        .prepare(
+          `INSERT INTO order_email_logs (id, orderRef, emailType, recipient, status, errorMessage, sentAt)
+           VALUES (?, ?, ?, ?, 'FAILED', ?, ?)
+           ON CONFLICT(orderRef, emailType) DO UPDATE SET
+             recipient = excluded.recipient,
+             status = CASE WHEN order_email_logs.status = 'SENT' THEN 'SENT' ELSE 'FAILED' END,
+             errorMessage = CASE WHEN order_email_logs.status = 'SENT' THEN order_email_logs.errorMessage ELSE excluded.errorMessage END,
+             sentAt = CASE WHEN order_email_logs.status = 'SENT' THEN order_email_logs.sentAt ELSE excluded.sentAt END`
+        )
+        .bind(logId, cleanRef, emailType, recipient, safeMsg, now)
+        .run();
+    } catch (err) {
+      console.warn("[D1Service.markOrderEmailFailed] Erro:", err);
+    }
+  }
 }
 
 export const d1Service = new D1Service();

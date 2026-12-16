@@ -30,6 +30,32 @@ import {
 } from "../lib/emails/email-service.ts";
 import { executeDebitPointsFEFO } from "../lib/fefo-service.ts";
 
+function formatBrazilDate(iso?: string | null, fallbackIso?: string): string {
+  const raw = iso || fallbackIso || new Date().toISOString();
+  const parsed = new Date(raw);
+  const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  try {
+    return safeDate.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
+  } catch {
+    return safeDate.toLocaleDateString("pt-BR");
+  }
+}
+
+function formatBrazilDateTime(iso?: string | null, fallbackIso?: string): string {
+  const raw = iso || fallbackIso || new Date().toISOString();
+  const parsed = new Date(raw);
+  const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  try {
+    return safeDate.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+  } catch {
+    return safeDate.toLocaleString("pt-BR");
+  }
+}
+
+function isResendSuccess(res: any): boolean {
+  return Boolean(res && (res.id || res.success === true));
+}
+
 export async function handleRockRoutes(
   req: Request,
   url: URL,
@@ -393,7 +419,9 @@ export async function handleRockRoutes(
           incomingStatus === "EXPIRED";
 
         const currentPersistentOrders = await fetchPersistentOrders();
-        const existingOrder = currentPersistentOrders.find((o) => o._id === orderId);
+        const existingOrder =
+          currentPersistentOrders.find((o) => o._id === orderId) ||
+          (serverState.receivedOrders as any[]).find((o: any) => o?._id === orderId);
 
         // Consulta direta ao Cloudflare D1 (fonte canônica de verdade)
         let d1ExistingOrder: any = null;
@@ -403,6 +431,16 @@ export async function handleRockRoutes(
         let d1CbRefundTx: any = null;
         let d1RefBonusTx: any = null;
         let d1RefCbRefundTx: any = null;
+        let d1EmailLogs: Array<{
+          id: string;
+          orderRef: string;
+          emailType: string;
+          recipient: string;
+          resendId?: string | null;
+          status: string;
+          errorMessage?: string | null;
+          sentAt: string;
+        }> = [];
 
         if (d1Service.isAvailable()) {
           try {
@@ -413,8 +451,22 @@ export async function handleRockRoutes(
             d1CbRefundTx = await d1Service.findTransaction(`tx-mkp-cb-refund-${orderId}`);
             d1RefBonusTx = await d1Service.findTransaction(`tx-mkp-ref-bonus-${orderId}`);
             d1RefCbRefundTx = await d1Service.findTransaction(`tx-mkp-ref-cb-refund-${orderId}`);
+            d1EmailLogs = await d1Service.getOrderEmailLogs(orderId);
           } catch (d1QueryErr) {
             console.warn("[Rock Webhook] Erro ao consultar registros D1:", d1QueryErr);
+          }
+        }
+
+        let d1ParsedProcessing: any = null;
+        if (d1ExistingOrder?.rawPayload) {
+          try {
+            const parsedD1Raw =
+              typeof d1ExistingOrder.rawPayload === "string"
+                ? JSON.parse(d1ExistingOrder.rawPayload)
+                : d1ExistingOrder.rawPayload;
+            d1ParsedProcessing = parsedD1Raw?.netfitsProcessing || null;
+          } catch {
+            d1ParsedProcessing = null;
           }
         }
 
@@ -459,9 +511,25 @@ export async function handleRockRoutes(
           Number(d1SpendTx?.amount ? Math.abs(d1SpendTx.amount) : (d1ExistingOrder?.pointsRedeemed ?? existingOrder?.netfitsProcessing?.pointsUsed ?? result.pointsUsed ?? 0))
         );
 
-        const alreadySentOrderEmail = Boolean(existingOrder?.netfitsProcessing?.orderEmailSent === true);
-        const alreadySentCashbackEmail = Boolean(existingOrder?.netfitsProcessing?.cashbackEmailSent === true);
-        const alreadySentNpsEmail = Boolean(existingOrder?.netfitsProcessing?.npsEmailSent === true);
+        const d1OrderEmailLog = d1EmailLogs.find((l) => l.emailType === "order_confirmed");
+        const d1CashbackEmailLog = d1EmailLogs.find((l) => l.emailType === "cashback_credited");
+        const d1NpsEmailLog = d1EmailLogs.find((l) => l.emailType === "nps_survey");
+
+        const alreadySentOrderEmail = Boolean(
+          d1OrderEmailLog?.status === "SENT" ||
+          d1ParsedProcessing?.orderEmailSent === true ||
+          existingOrder?.netfitsProcessing?.orderEmailSent === true
+        );
+        const alreadySentCashbackEmail = Boolean(
+          d1CashbackEmailLog?.status === "SENT" ||
+          d1ParsedProcessing?.cashbackEmailSent === true ||
+          existingOrder?.netfitsProcessing?.cashbackEmailSent === true
+        );
+        const alreadySentNpsEmail = Boolean(
+          d1NpsEmailLog?.status === "SENT" ||
+          d1ParsedProcessing?.npsEmailSent === true ||
+          existingOrder?.netfitsProcessing?.npsEmailSent === true
+        );
 
         let pointsDebited = alreadyDebitedPoints;
         let cashbackCredited = alreadyCreditedCashback;
@@ -777,90 +845,162 @@ export async function handleRockRoutes(
           const firstItem = rawItems[0] || {};
           const storeName = (rawOrder as any)?.storeName || firstItem?.sellerName || "Netfits Shop";
 
-          const emailTasks: Promise<any>[] = [];
+          const isDelivered = ["DELIVERED", "COMPLETED", "ENTREGUE"].includes(String(incomingStatus).toUpperCase());
+          const earnTimestampIso = d1EarnTx?.timestamp || finalOrder.paidAt || rawOrder?.paidAt || null;
+          const earnTimestampMs = earnTimestampIso ? new Date(earnTimestampIso).getTime() : NaN;
+          const isLegacyOrderOlderThan24h =
+            alreadyCreditedCashback &&
+            !Number.isNaN(earnTimestampMs) &&
+            Date.now() - earnTimestampMs > 24 * 60 * 60 * 1000;
 
-          if (isApproved && !orderEmailSent) {
-            const shippingAddr = (rawOrder as any)?.shippingAddress 
-              ? (typeof (rawOrder as any).shippingAddress === "string" 
-                  ? (rawOrder as any).shippingAddress 
+          // Para pedidos legados já pagos há >24h sem registro de falha ('FAILED') em order_email_logs,
+          // um webhook DELIVERED tardio dispara apenas o NPS e não reenvia Compra/Cashback antigos.
+          const skipLegacyOrderEmail =
+            isDelivered && isLegacyOrderOlderThan24h && d1OrderEmailLog?.status !== "FAILED";
+          const skipLegacyCashbackEmail =
+            isDelivered && isLegacyOrderOlderThan24h && d1CashbackEmailLog?.status !== "FAILED";
+
+          const purchaseDateFormatted = formatBrazilDate(
+            finalOrder.paidAt || finalOrder.createdAt || rawOrder?.paidAt || rawOrder?.createdAt,
+            requestTimestamp
+          );
+          const creditDateTimeFormatted = formatBrazilDateTime(
+            d1EarnTx?.timestamp || finalOrder.paidAt || requestTimestamp,
+            requestTimestamp
+          );
+
+          const emailQueue: Array<{
+            type: "order_confirmed" | "cashback_credited" | "nps_survey";
+            run: () => Promise<any>;
+            onSent: () => void;
+          }> = [];
+
+          if (isApproved && !orderEmailSent && !skipLegacyOrderEmail) {
+            const shippingAddr = (rawOrder as any)?.shippingAddress
+              ? (typeof (rawOrder as any).shippingAddress === "string"
+                  ? (rawOrder as any).shippingAddress
                   : `${(rawOrder as any).shippingAddress.street || ""}, ${(rawOrder as any).shippingAddress.number || ""} - ${(rawOrder as any).shippingAddress.city || ""}`)
               : user?.address || "Endereço cadastrado no app";
 
-            const slaPrevisao = (finalOrder as any)?.slaDays 
-              ? `${(finalOrder as any).slaDays} dias úteis` 
-              : (rawOrder as any)?.slaDays 
-              ? `${(rawOrder as any).slaDays} dias úteis` 
+            const slaPrevisao = (finalOrder as any)?.slaDays
+              ? `${(finalOrder as any).slaDays} dias úteis`
+              : (rawOrder as any)?.slaDays
+              ? `${(rawOrder as any).slaDays} dias úteis`
               : "03 a 05 dias úteis";
 
             // CPP Oficial de Resgate: R$ 0,010 por ponto (GEMINI.md / Business Case v5)
             const cppResgate = serverState.operationalParams.cppResgateBrl || 0.010;
-            const descontoReais = (result.pointsUsed || 0) > 0 
-              ? ((result.pointsUsed || 0) * cppResgate).toFixed(2) 
+            const descontoReais = (result.pointsUsed || 0) > 0
+              ? ((result.pointsUsed || 0) * cppResgate).toFixed(2)
               : undefined;
 
-            emailTasks.push(
-              sendShopOrderConfirmedEmail({
-                to: targetRecipientEmail,
-                nomeUsuario: targetRecipientName,
-                numeroPedido: String(finalOrder.orderRef || orderId),
-                produto: itemsSummary,
-                parceiro: storeName,
-                quantidade: rawItems.reduce((acc: number, it: any) => acc + (Number(it.quantity) || 1), 0) || 1,
-                valorSubtotal: (finalOrder?.summary as any)?.total ?? (finalOrder?.summary as any)?.subtotal,
-                pontosUtilizados: result.pointsUsed || 0,
-                valorDescontoPontos: descontoReais,
-                valorFrete: (finalOrder?.summary as any)?.totalShippingCost ? String((finalOrder?.summary as any)?.totalShippingCost) : "Grátis",
-                formaPagamento: (finalOrder as any)?.paymentMethod || rawOrder?.paymentMethod || "Cartão de Crédito",
-                valorTotalPago: (finalOrder?.summary as any)?.finalPrice ?? (finalOrder?.summary as any)?.total,
-                saldoRestante: user ? user.nfsBalance : undefined,
-                cashbackGerado: result.nfsEarned > 0 ? result.nfsEarned : undefined,
-                enderecoEntrega: shippingAddr,
-                previsaoEntrega: slaPrevisao,
-                dataCompra: new Date().toLocaleDateString("pt-BR"),
-              }).then((res) => {
-                if (res?.success) orderEmailSent = true;
-              }).catch((err) => {
-                console.warn("[MKPlace Order Email] Falha no disparo de confirmação:", err);
-              })
-            );
+            emailQueue.push({
+              type: "order_confirmed",
+              run: () =>
+                sendShopOrderConfirmedEmail({
+                  to: targetRecipientEmail,
+                  nomeUsuario: targetRecipientName,
+                  numeroPedido: String(finalOrder.orderRef || orderId),
+                  produto: itemsSummary,
+                  parceiro: storeName,
+                  quantidade: rawItems.reduce((acc: number, it: any) => acc + (Number(it.quantity) || 1), 0) || 1,
+                  valorSubtotal: (finalOrder?.summary as any)?.total ?? (finalOrder?.summary as any)?.subtotal,
+                  pontosUtilizados: result.pointsUsed || 0,
+                  valorDescontoPontos: descontoReais,
+                  valorFrete: (finalOrder?.summary as any)?.totalShippingCost ? String((finalOrder?.summary as any)?.totalShippingCost) : "Grátis",
+                  formaPagamento: (finalOrder as any)?.paymentMethod || rawOrder?.paymentMethod || "Cartão de Crédito",
+                  valorTotalPago: (finalOrder?.summary as any)?.finalPrice ?? (finalOrder?.summary as any)?.total,
+                  saldoRestante: user ? user.nfsBalance : undefined,
+                  cashbackGerado: result.nfsEarned > 0 ? result.nfsEarned : undefined,
+                  enderecoEntrega: shippingAddr,
+                  previsaoEntrega: slaPrevisao,
+                  dataCompra: purchaseDateFormatted,
+                }),
+              onSent: () => {
+                orderEmailSent = true;
+              },
+            });
           }
 
-          if (cashbackCredited && result.nfsEarned > 0 && !cashbackEmailSent) {
-            emailTasks.push(
-              sendPointsCreditedEmail({
-                to: targetRecipientEmail,
-                nomeUsuario: targetRecipientName,
-                pontos: result.nfsEarned,
-                origem: `Cashback da Compra no Shop #${orderId}`,
-                saldoTotal: user ? user.nfsBalance : result.nfsEarned,
-                dataHora: new Date().toLocaleString("pt-BR"),
-              }).then((res) => {
-                if (res?.success) cashbackEmailSent = true;
-              }).catch((err) => {
-                console.warn("[MKPlace Cashback Email] Falha no disparo de cashback:", err);
-              })
-            );
+          if (cashbackCredited && result.nfsEarned > 0 && !cashbackEmailSent && !skipLegacyCashbackEmail) {
+            emailQueue.push({
+              type: "cashback_credited",
+              run: () =>
+                sendPointsCreditedEmail({
+                  to: targetRecipientEmail,
+                  nomeUsuario: targetRecipientName,
+                  pontos: result.nfsEarned,
+                  origem: `Cashback da Compra no Shop #${orderId}`,
+                  saldoTotal: user ? user.nfsBalance : result.nfsEarned,
+                  dataHora: creditDateTimeFormatted,
+                }),
+              onSent: () => {
+                cashbackEmailSent = true;
+              },
+            });
           }
 
-          const isDelivered = ["DELIVERED", "COMPLETED", "ENTREGUE"].includes(String(incomingStatus).toUpperCase());
           if (isDelivered && !npsEmailSent) {
-            emailTasks.push(
-              sendNpsSurveyEmail({
-                to: targetRecipientEmail,
-                nomeUsuario: targetRecipientName,
-                tipoPesquisa: "compra",
-                numeroPedido: String(finalOrder.orderRef || orderId),
-                produto: itemsSummary,
-              }).then((res) => {
-                if (res?.success) npsEmailSent = true;
-              }).catch((err) => {
-                console.warn("[MKPlace NPS Email] Falha no disparo de pesquisa NPS:", err);
-              })
-            );
+            emailQueue.push({
+              type: "nps_survey",
+              run: () =>
+                sendNpsSurveyEmail({
+                  to: targetRecipientEmail,
+                  nomeUsuario: targetRecipientName,
+                  tipoPesquisa: "compra",
+                  numeroPedido: String(finalOrder.orderRef || orderId),
+                  produto: itemsSummary,
+                }),
+              onSent: () => {
+                npsEmailSent = true;
+              },
+            });
           }
 
-          if (emailTasks.length > 0) {
-            await Promise.allSettled(emailTasks);
+          if (emailQueue.length > 0) {
+            const isTestEnv =
+              typeof process !== "undefined" &&
+              Boolean(process.env?.NODE_ENV === "test" || process.env?.VITEST || process.env?.TEST);
+            let dispatchedCount = 0;
+
+            for (const task of emailQueue) {
+              const claim = await d1Service.claimOrderEmailSend(orderId, task.type, targetRecipientEmail);
+              if (!claim.claimed) {
+                if (claim.alreadySent) {
+                  task.onSent();
+                }
+                continue;
+              }
+
+              // Espaçamento sequencial de 600ms entre disparos evita rate-limit de 2 req/s da Resend
+              if (dispatchedCount > 0 && !isTestEnv) {
+                await new Promise((resolve) => setTimeout(resolve, 600));
+              }
+
+              try {
+                const res = await task.run();
+                if (isResendSuccess(res)) {
+                  task.onSent();
+                  dispatchedCount++;
+                  await d1Service.markOrderEmailSent(orderId, task.type, targetRecipientEmail, res?.id || null);
+                } else {
+                  await d1Service.markOrderEmailFailed(
+                    orderId,
+                    task.type,
+                    targetRecipientEmail,
+                    "Resposta inesperada da Resend sem id/success"
+                  );
+                }
+              } catch (err: any) {
+                console.warn(`[MKPlace Email ${task.type}] Falha no disparo:`, err);
+                await d1Service.markOrderEmailFailed(
+                  orderId,
+                  task.type,
+                  targetRecipientEmail,
+                  err?.message || String(err)
+                );
+              }
+            }
 
             if (finalOrder.netfitsProcessing) {
               finalOrder.netfitsProcessing.orderEmailSent = orderEmailSent;
@@ -871,7 +1011,21 @@ export async function handleRockRoutes(
             if (idx >= 0) {
               updatedList[idx] = finalOrder;
             }
-            savePersistentOrders(updatedList).catch((err) => {
+            serverState.receivedOrders = [...updatedList] as any;
+
+            // Persiste flags atualizadas de forma aguardada (await) no D1 (SSOT) e no backup de pedidos
+            if (d1Service.isAvailable()) {
+              const finalOrderWithEmailFlags = {
+                ...finalOrder,
+                cashbackNfs: isCanceledOrRefunded ? 0 : result.nfsEarned,
+                status: incomingStatus,
+                paymentStatus: rawOrder?.paymentStatus || incomingStatus,
+              };
+              await d1Service.upsertOrder(finalOrderWithEmailFlags).catch((err) => {
+                console.warn("[D1 upsertOrder email flags]", err);
+              });
+            }
+            await savePersistentOrders(updatedList).catch((err) => {
               console.warn("[PersistentOrdersStore] Erro ao sincronizar status de email:", err);
             });
           }

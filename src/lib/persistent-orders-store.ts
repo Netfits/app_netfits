@@ -575,6 +575,15 @@ export async function savePersistentOrders(orders: PersistentOrderRecord[]): Pro
   inMemoryOrdersCache = [...orders];
   lastCacheSyncTime = Date.now();
 
+  // TRAVA DE SEGURANÇA MANDATÓRIA (LL-018): Em ambiente de testes automatizados (Vitest/CI),
+  // NUNCA disparar mutação na nuvem de produção persistente!
+  if (
+    typeof process !== "undefined" &&
+    (process.env?.NODE_ENV === "test" || process.env?.VITEST || process.env?.TEST)
+  ) {
+    return true;
+  }
+
   const payload = {
     orders: orders.slice(0, 50),
     updatedAt: new Date().toISOString(),
@@ -708,13 +717,16 @@ export function upsertOrderInList(
     ...incomingOrder,
     status: targetStatus,
     updatedAt: incomingOrder.updatedAt || new Date().toISOString(),
-    // Preserva dados de processamento Netfits anteriores se já existiam
+    // Preserva dados de processamento Netfits anteriores se já existiam (monotônico para flags de ledger e e-mail)
     netfitsProcessing: {
       ...existing.netfitsProcessing,
       ...incomingOrder.netfitsProcessing,
       processedAt: new Date().toISOString(),
       cashbackCredited: existing.netfitsProcessing?.cashbackCredited || incomingOrder.netfitsProcessing?.cashbackCredited || false,
       pointsDebited: existing.netfitsProcessing?.pointsDebited || incomingOrder.netfitsProcessing?.pointsDebited || false,
+      orderEmailSent: existing.netfitsProcessing?.orderEmailSent || incomingOrder.netfitsProcessing?.orderEmailSent || false,
+      cashbackEmailSent: existing.netfitsProcessing?.cashbackEmailSent || incomingOrder.netfitsProcessing?.cashbackEmailSent || false,
+      npsEmailSent: existing.netfitsProcessing?.npsEmailSent || incomingOrder.netfitsProcessing?.npsEmailSent || false,
     } as any,
   };
 

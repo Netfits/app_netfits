@@ -184,4 +184,20 @@ CREATE TABLE IF NOT EXISTS garmin_webhook_events (
 CREATE INDEX IF NOT EXISTS idx_garmin_events_received ON garmin_webhook_events(receivedAt DESC);
 CREATE INDEX IF NOT EXISTS idx_garmin_events_user ON garmin_webhook_events(garminUserId, resolvedUserId);
 
+-- 11. TABELA DE AUDITORIA E IDEMPOTÊNCIA DE E-MAILS TRANSACIONAIS DE PEDIDOS (SSOT D1)
+CREATE TABLE IF NOT EXISTS order_email_logs (
+  id TEXT PRIMARY KEY,
+  orderRef TEXT NOT NULL,
+  emailType TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  resendId TEXT,
+  status TEXT NOT NULL DEFAULT 'SENDING',
+  errorMessage TEXT,
+  sentAt TEXT NOT NULL,
+  UNIQUE(orderRef, emailType)
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_email_logs_order ON order_email_logs(orderRef);
+
+
 

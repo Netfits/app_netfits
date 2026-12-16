@@ -93,20 +93,46 @@ export async function sendViaResend(options: SendEmailPayload) {
     reply_to: options.reply_to || "contato@netfits.com.br",
   };
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json; charset=utf-8",
-    },
-    body: JSON.stringify(payload),
-  });
+  const isTestEnv =
+    typeof process !== "undefined" &&
+    Boolean(process.env?.NODE_ENV === "test" || process.env?.VITEST || process.env?.TEST);
+  const maxAttempts = 2;
 
-  const data = await response.json();
-  if (!response.ok) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json; charset=utf-8",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (response.ok) {
+      return {
+        ...data,
+        id: data?.id || null,
+        success: true,
+      };
+    }
+
+    const isRetryable = response.status === 429 || response.status >= 500;
+    if (isRetryable && attempt < maxAttempts) {
+      const retryAfterSec = Number(response.headers?.get?.("retry-after") || 0);
+      const waitMs = isTestEnv
+        ? 10
+        : retryAfterSec > 0 && retryAfterSec <= 5
+        ? retryAfterSec * 1000
+        : 650;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      continue;
+    }
+
     throw new Error(`Erro Resend (${response.status}): ${JSON.stringify(data)}`);
   }
-  return data;
+
+  throw new Error("Erro Resend: tentativas esgotadas.");
 }
 
 /**
