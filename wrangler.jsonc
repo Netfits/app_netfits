@@ -10,7 +10,8 @@
     {
       "binding": "DB",
       "database_name": "netfits-db",
-      "database_id": "6ab2a738-c283-4d39-bc59-82492f46caf9"
+      "database_id": "6ab2a738-c283-4d39-bc59-82492f46caf9",
+      "preview_database_id": "a0e24290-43f9-4219-803e-ebb83d43cd2e"
     }
   ]
 }
