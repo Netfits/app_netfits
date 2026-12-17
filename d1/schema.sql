@@ -199,5 +199,23 @@ CREATE TABLE IF NOT EXISTS order_email_logs (
 
 CREATE INDEX IF NOT EXISTS idx_order_email_logs_order ON order_email_logs(orderRef);
 
+-- ==============================================================================
+-- 12. BLINDAGEM ESTRUTURAL ANTI-CASCADE & IMUTABILIDADE DO LEDGER (LL-012 / LL-013 / LL-018)
+-- ==============================================================================
+-- Bloqueia diretamente no motor SQLite/D1 qualquer DELETE ou INSERT OR REPLACE em users
+-- ou transactions — inclusive se disparado por deploys legados, staging ou preview URLs.
+CREATE TRIGGER IF NOT EXISTS guard_users_no_delete_ll012
+BEFORE DELETE ON users
+BEGIN
+  SELECT RAISE(ABORT, 'VETO LL-012/LL-018: DELETE ou INSERT OR REPLACE em users e proibido no D1. Use INSERT ... ON CONFLICT(id) DO UPDATE.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS guard_transactions_immutable_no_delete_ll018
+BEFORE DELETE ON transactions
+BEGIN
+  SELECT RAISE(ABORT, 'VETO LL-018: O livro-razao (transactions) e imutavel (append-only). Proibido DELETE ou INSERT OR REPLACE; registre transacao de estorno.');
+END;
+
+
 
 

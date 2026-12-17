@@ -220,4 +220,48 @@ describe("P0 Ledger Guard (LL-012 / LL-013 / LL-018): Proibição de INSERT OR R
     expect(row.finalPrice).toBe(161.52);
     expect(row.cashbackNfs).toBe(646);
   });
+
+  it("5. Blindagem no Motor SQLite/D1 (BEFORE DELETE Triggers): tentativa legada de INSERT OR REPLACE ou DELETE em users/transactions DEVE ser abortada preservando 100% do ledger", async () => {
+    await d1Service.upsertUser({
+      id: "usr_trigger_guard_test",
+      email: "trigger@netfits.com.br",
+      fullName: "Atleta Blindado",
+      nfsBalance: 500,
+    });
+
+    await d1Service.insertTransaction({
+      id: "tx-trigger-1",
+      userId: "usr_trigger_guard_test",
+      amount: 500,
+      description: "Cashback Protegido por Trigger",
+      category: "shop",
+    });
+
+    // Simula um Worker/Preview antigo tentando executar INSERT OR REPLACE INTO users (que acionaria DELETE + ON DELETE CASCADE)
+    // O trigger BEFORE DELETE em transactions intercepta o cascade no próprio motor SQLite/D1 e aborta toda a operação!
+    expect(() => {
+      sqliteDb
+        .prepare(
+          "INSERT OR REPLACE INTO users (id, email, fullName, nfsBalance, clubStatus, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+        .run("usr_trigger_guard_test", "trigger@netfits.com.br", "Atleta Sobrescrito", 500, "inactive", "2026-12-17T00:00:00Z", "2026-12-17T00:00:00Z");
+    }).toThrow(/VETO LL-018|VETO LL-012\/LL-018/);
+
+    // Simula tentativa direta de DELETE em users e em transactions
+    expect(() => {
+      sqliteDb.prepare("DELETE FROM users WHERE id = ?").run("usr_trigger_guard_test");
+    }).toThrow(/VETO LL-012\/LL-018/);
+
+    expect(() => {
+      sqliteDb.prepare("DELETE FROM transactions WHERE id = ?").run("tx-trigger-1");
+    }).toThrow(/VETO LL-018/);
+
+    // Prova real: 100% do usuário (nome original intacto) e das transações sobreviveram intactos
+    const survivingUser = sqliteDb.prepare("SELECT fullName FROM users WHERE id = ?").get("usr_trigger_guard_test") as any;
+    const txCount = (sqliteDb.prepare("SELECT COUNT(*) AS c FROM transactions WHERE userId = ?").get("usr_trigger_guard_test") as any).c;
+    const txSum = (sqliteDb.prepare("SELECT SUM(amount) AS s FROM transactions WHERE userId = ?").get("usr_trigger_guard_test") as any).s;
+    expect(survivingUser.fullName).toBe("Atleta Blindado");
+    expect(txCount).toBe(1);
+    expect(txSum).toBe(500);
+  });
 });

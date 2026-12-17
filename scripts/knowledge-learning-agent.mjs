@@ -180,6 +180,49 @@ export function runKnowledgeAudit() {
     }
   }
 
+  // 6. Blindagem Anti-Cascade & Imutabilidade do Ledger no D1 (LL-012 / LL-013 / LL-018)
+  const serverFiles = getAllSourceFiles(path.join(rootDir, "src", "server"));
+  for (const sf of serverFiles) {
+    const raw = fs.readFileSync(sf, "utf-8");
+    const codeOnly = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const rel = path.relative(rootDir, sf).replace(/\\/g, "/");
+    if (/INSERT\s+OR\s+REPLACE\s+INTO\s+(users|transactions|orders|feed_read_receipts)/i.test(codeOnly)) {
+      violations.push({
+        lessonId: "LL-012/LL-018",
+        title: "Proibição Absoluta de INSERT OR REPLACE no D1 (Anti-ON DELETE CASCADE)",
+        severity: "CRITICAL",
+        file: rel,
+        foundPattern: "INSERT OR REPLACE INTO (users|transactions|orders|feed_read_receipts)",
+        rule: "Use estritamente INSERT ... ON CONFLICT(...) DO UPDATE SET ou DO NOTHING para nunca disparar ON DELETE CASCADE."
+      });
+    }
+    if (/DELETE\s+FROM\s+(users|transactions)\b/i.test(codeOnly)) {
+      violations.push({
+        lessonId: "LL-012/LL-018",
+        title: "Proibição Absoluta de DELETE em users ou transactions no Backend",
+        severity: "CRITICAL",
+        file: rel,
+        foundPattern: "DELETE FROM (users|transactions)",
+        rule: "A base de usuários e o livro-razão são estritamente cumulativos e imutáveis (append-only)."
+      });
+    }
+  }
+
+  const d1SchemaFile = path.join(rootDir, "d1", "schema.sql");
+  if (fs.existsSync(d1SchemaFile)) {
+    const schemaContent = fs.readFileSync(d1SchemaFile, "utf-8");
+    if (!schemaContent.includes("guard_users_no_delete_ll012") || !schemaContent.includes("guard_transactions_immutable_no_delete_ll018")) {
+      violations.push({
+        lessonId: "LL-012/LL-018",
+        title: "Triggers Invioláveis BEFORE DELETE em d1/schema.sql",
+        severity: "CRITICAL",
+        file: "d1/schema.sql",
+        foundPattern: "Triggers guard_users_no_delete_ll012 / guard_transactions_immutable_no_delete_ll018 ausentes",
+        rule: "d1/schema.sql DEVE manter ambos os triggers BEFORE DELETE para bloquear cascatas destrutivas no próprio motor D1."
+      });
+    }
+  }
+
   // Relatório Final
   if (violations.length === 0) {
     console.log("-------------------------------------------------------");
