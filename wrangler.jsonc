@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "app-netfits",
+  "name": "app-netfits-staging",
   "compatibility_date": "2025-09-24",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
@@ -10,7 +10,8 @@
     {
       "binding": "DB",
       "database_name": "netfits-db-staging",
-      "database_id": "a0e24290-43f9-4219-803e-ebb83d43cd2e"
+      "database_id": "a0e24290-43f9-4219-803e-ebb83d43cd2e",
+      "preview_database_id": "a0e24290-43f9-4219-803e-ebb83d43cd2e"
     }
   ]
 }
