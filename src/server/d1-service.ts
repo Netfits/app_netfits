@@ -148,11 +148,31 @@ export class D1Service {
     try {
       const now = new Date().toISOString();
       const query = `
-        INSERT OR REPLACE INTO users (
+        INSERT INTO users (
           id, email, cpf, fullName, phone, nfsBalance, clubStatus, clubPlanId, 
           clubSubscriptionId, referralCode, referredBy, address, zipcode, street, 
           number, neighborhood, city, state, createdAt, updatedAt, metadata
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          email = COALESCE(excluded.email, users.email),
+          cpf = COALESCE(excluded.cpf, users.cpf),
+          fullName = COALESCE(excluded.fullName, users.fullName),
+          phone = COALESCE(excluded.phone, users.phone),
+          nfsBalance = excluded.nfsBalance,
+          clubStatus = COALESCE(excluded.clubStatus, users.clubStatus),
+          clubPlanId = COALESCE(excluded.clubPlanId, users.clubPlanId),
+          clubSubscriptionId = COALESCE(excluded.clubSubscriptionId, users.clubSubscriptionId),
+          referralCode = COALESCE(excluded.referralCode, users.referralCode),
+          referredBy = COALESCE(excluded.referredBy, users.referredBy),
+          address = COALESCE(excluded.address, users.address),
+          zipcode = COALESCE(excluded.zipcode, users.zipcode),
+          street = COALESCE(excluded.street, users.street),
+          number = COALESCE(excluded.number, users.number),
+          neighborhood = COALESCE(excluded.neighborhood, users.neighborhood),
+          city = COALESCE(excluded.city, users.city),
+          state = COALESCE(excluded.state, users.state),
+          updatedAt = excluded.updatedAt,
+          metadata = excluded.metadata
       `;
       await this.db
         .prepare(query)
@@ -203,7 +223,7 @@ export class D1Service {
       const now = tx.timestamp || new Date().toISOString();
       await this.db
         .prepare(
-          "INSERT OR REPLACE INTO transactions (id, userId, userName, amount, description, category, timestamp, orderRef) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+          "INSERT INTO transactions (id, userId, userName, amount, description, category, timestamp, orderRef) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
         )
         .bind(tx.id, tx.userId, tx.userName || null, tx.amount, tx.description, tx.category, now, tx.orderRef || null)
         .run();
@@ -510,11 +530,27 @@ export class D1Service {
       const orderRef = order.orderRef || order._id;
       const now = new Date().toISOString();
       const query = `
-        INSERT OR REPLACE INTO orders (
+        INSERT INTO orders (
           id, orderRef, type, status, paymentStatus, storeId, customerId, 
           customerCpf, customerEmail, customerName, totalBrl, finalPrice, 
           pointsDiscountBrl, pointsRedeemed, cashbackNfs, rawPayload, createdAt, updatedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          type = COALESCE(excluded.type, orders.type),
+          status = COALESCE(excluded.status, orders.status),
+          paymentStatus = COALESCE(excluded.paymentStatus, orders.paymentStatus),
+          storeId = COALESCE(excluded.storeId, orders.storeId),
+          customerId = COALESCE(excluded.customerId, orders.customerId),
+          customerCpf = COALESCE(excluded.customerCpf, orders.customerCpf),
+          customerEmail = COALESCE(excluded.customerEmail, orders.customerEmail),
+          customerName = COALESCE(excluded.customerName, orders.customerName),
+          totalBrl = CASE WHEN excluded.totalBrl > 0 THEN excluded.totalBrl ELSE orders.totalBrl END,
+          finalPrice = CASE WHEN excluded.finalPrice > 0 THEN excluded.finalPrice ELSE orders.finalPrice END,
+          pointsDiscountBrl = CASE WHEN excluded.pointsDiscountBrl > 0 THEN excluded.pointsDiscountBrl ELSE orders.pointsDiscountBrl END,
+          pointsRedeemed = CASE WHEN excluded.pointsRedeemed > 0 THEN excluded.pointsRedeemed ELSE orders.pointsRedeemed END,
+          cashbackNfs = CASE WHEN excluded.cashbackNfs > 0 THEN excluded.cashbackNfs ELSE orders.cashbackNfs END,
+          rawPayload = COALESCE(excluded.rawPayload, orders.rawPayload),
+          updatedAt = excluded.updatedAt
       `;
       await this.db
         .prepare(query)
@@ -793,7 +829,7 @@ export class D1Service {
       try {
         await this.db
           .prepare(
-            "INSERT OR REPLACE INTO feed_read_receipts (id, userId, postId, action, dwellTimeSeconds, completedAt) VALUES (?, ?, ?, ?, ?, ?)"
+            "INSERT INTO feed_read_receipts (id, userId, postId, action, dwellTimeSeconds, completedAt) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(userId, postId, action) DO UPDATE SET dwellTimeSeconds = MAX(feed_read_receipts.dwellTimeSeconds, excluded.dwellTimeSeconds), completedAt = excluded.completedAt"
           )
           .bind(id, userId, postId, action, dwellTimeSeconds, now)
           .run();
