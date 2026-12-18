@@ -55,17 +55,6 @@ dmKgewT+uNeTO3PZcGrQE9D3IJnrDmRuveao8oUTqL/qvu/mAOllYLhBjOcdzHOM
 lQIDAQAB
 -----END PUBLIC KEY-----`;
 
-const DEFAULT_PROD_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmwcVSdrZNby6NTk+L5By
-xEcOOcs2yANm/IkpwxbisPHdS6ezwl2eKULYQ5cECG8JZhk5R1JwCOjyJzndOYeT
-TjcVsVgPm12AQ9HISjn/hpaMqiwDHfL85Nwt9DZPee1cDbS73jelZOpwBomcMND3
-hfv2cZpjcWPy3Wh3jlDcNp1pRUl0dKFqd9oHn0n8bw1vgczCrt6Cn7kDslQeAYvR
-dblspNChtGYWvUxzT1fdy3sPw3sA+nQ42VQqS6A+yCttkUo4FNhifaHhLhYkGIUv
-HmAWesE/4ucr63KmJa/9IgNiQ8VrC7vZr42SEFm9Kw+UtcSq/B8TY2aF5sn4rLh8
-PwIDAQAB
------END PUBLIC KEY-----`;
-
-export const LEGACY_PROD_KEY_ID = "PUQ4cwt2n3Czt4aiW-DaXHttZIYebVUmhJVfZK1zgDw";
 export const LEGACY_STAGING_KEY_ID = "mulOAaj5iTIAWtzvYBstH24efBhTbD7tISvBTVJCvBA";
 const EMPTY_SHA256_B64URL = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU";
 
@@ -153,14 +142,9 @@ export function getMkplaceConfig(): MkplaceConfig {
   let detectedKeyId = derived?.kid || LEGACY_STAGING_KEY_ID;
   let defaultPublicKey = derived?.publicKeyPem || DEFAULT_DEV_PUBLIC_KEY;
 
-  if (!derived) {
-    if (privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbBxVJ2tk1vLo1")) {
-      detectedKeyId = LEGACY_PROD_KEY_ID;
-      defaultPublicKey = DEFAULT_PROD_PUBLIC_KEY;
-    } else if (privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbjuornMIroe1d")) {
-      detectedKeyId = LEGACY_STAGING_KEY_ID;
-      defaultPublicKey = DEFAULT_DEV_PUBLIC_KEY;
-    }
+  if (!derived && privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbjuornMIroe1d")) {
+    detectedKeyId = LEGACY_STAGING_KEY_ID;
+    defaultPublicKey = DEFAULT_DEV_PUBLIC_KEY;
   }
 
   const rawEnvKeyId = (env.MKPLACE_KEY_ID || env.MKPLACE_JWT_KID || "").trim();
@@ -175,27 +159,20 @@ export function getMkplaceConfig(): MkplaceConfig {
 
   const kidMatchesPrivateKey = Boolean(derived && derived.kid === finalKeyId);
 
-  // Mapa de chaves aceitas pelo verificador (Passo 5 Mkplace: convivência entre chave nova e antiga por `kid`)
+  // Mapa de chaves aceitas pelo verificador (Passo 8 concluído: apenas chave ativa + opcional convivência futura explícita)
   const verificationKeys: Record<string, string> = {};
   verificationKeys[finalKeyId] = activePublicKey;
   if (derived && derived.kid !== finalKeyId) {
     verificationKeys[derived.kid] = derived.publicKeyPem;
   }
 
-  // Chave pública anterior explícita via variável de ambiente (rotação futura ou convivência explícita)
+  // Chave pública anterior explícita via variável de ambiente (para rotações futuras com convivência controlada)
   if (env.MKPLACE_PREVIOUS_PUBLIC_KEY && env.MKPLACE_PREVIOUS_PUBLIC_KEY.length > 50) {
     const prevPubPem = formatPemKey(env.MKPLACE_PREVIOUS_PUBLIC_KEY, "PUBLIC KEY");
     const prevKid = (env.MKPLACE_PREVIOUS_KEY_ID || "").trim() || computeKidFromPublicKey(prevPubPem);
     if (prevKid && !verificationKeys[prevKid]) {
       verificationKeys[prevKid] = prevPubPem;
     }
-  }
-
-  // Convivência automática com a chave de produção atual (2026) durante a janela de migração,
-  // desligável imediatamente após o corte via MKPLACE_DISABLE_LEGACY_PROD_KEY=true ou remoção pós-corte.
-  const disableLegacyProd = String(env.MKPLACE_DISABLE_LEGACY_PROD_KEY || "").toLowerCase() === "true";
-  if (hasRealKey && !disableLegacyProd && !verificationKeys[LEGACY_PROD_KEY_ID]) {
-    verificationKeys[LEGACY_PROD_KEY_ID] = DEFAULT_PROD_PUBLIC_KEY;
   }
 
   return {

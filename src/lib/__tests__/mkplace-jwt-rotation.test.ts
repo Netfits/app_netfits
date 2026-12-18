@@ -6,10 +6,11 @@ import {
   formatPemKey,
   generateMkplaceJwt,
   getMkplaceConfig,
-  LEGACY_PROD_KEY_ID,
   LEGACY_STAGING_KEY_ID,
   verifyMkplaceJwt,
 } from "../integrations/mkplace";
+
+const RETIRED_PROD_KEY_ID = "PUQ4cwt2n3Czt4aiW-DaXHttZIYebVUmhJVfZK1zgDw";
 
 const ENV_KEYS = [
   "MKPLACE_PRIVATE_KEY",
@@ -162,20 +163,23 @@ describe("Mkplace JWT RS256 Key Rotation & Zero-Downtime Coexistence", () => {
     expect(verifyNewAfterShutdown.valid).toBe(true);
   });
 
-  it("includes LEGACY_PROD_KEY_ID automatically during live coexistence unless disabled", () => {
+  it("rejects the retired 2026 production kid after Step 8 shutdown cleanup", () => {
     const newPair = generateTestRsaKeyPair("pkcs8");
     process.env.MKPLACE_PRIVATE_KEY = newPair.privateKey;
     process.env.MKPLACE_KEY_ID = newPair.expectedKid;
-    delete process.env.MKPLACE_DISABLE_LEGACY_PROD_KEY;
 
-    const cfgCoexist = getMkplaceConfig();
-    expect(cfgCoexist.verificationKeys[newPair.expectedKid]).toBeDefined();
-    expect(cfgCoexist.verificationKeys[LEGACY_PROD_KEY_ID]).toBeDefined();
+    const cfg = getMkplaceConfig();
+    expect(Object.keys(cfg.verificationKeys)).toEqual([newPair.expectedKid]);
+    expect(cfg.verificationKeys[RETIRED_PROD_KEY_ID]).toBeUndefined();
 
-    process.env.MKPLACE_DISABLE_LEGACY_PROD_KEY = "true";
-    const cfgPostShutdown = getMkplaceConfig();
-    expect(cfgPostShutdown.verificationKeys[newPair.expectedKid]).toBeDefined();
-    expect(cfgPostShutdown.verificationKeys[LEGACY_PROD_KEY_ID]).toBeUndefined();
+    // Token forged with retired kid must be rejected
+    const fakeHeader = Buffer.from(
+      JSON.stringify({ alg: "RS256", typ: "JWT", kid: RETIRED_PROD_KEY_ID })
+    ).toString("base64url");
+    const fakePayload = Buffer.from(JSON.stringify({ sub: "usr_andre", exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+    const res = verifyMkplaceJwt(`${fakeHeader}.${fakePayload}.AAAA`);
+    expect(res.valid).toBe(false);
+    expect(res.error).toContain("No credentials found for the provided 'kid' value");
   });
 
   it("rejects tampered signatures and non-RS256 algorithm headers", () => {
