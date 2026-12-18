@@ -1227,6 +1227,8 @@ export async function handleRockRoutes(
           storeId: config.storeId,
           accountId: config.accountId,
           keyId: config.keyId,
+          kidMatchesPrivateKey: config.kidMatchesPrivateKey,
+          acceptedVerificationKids: Object.keys(config.verificationKeys),
           webviewUrl: config.webviewUrl,
         },
         endpoints: [

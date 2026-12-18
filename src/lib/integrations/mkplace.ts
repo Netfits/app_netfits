@@ -65,12 +65,20 @@ HmAWesE/4ucr63KmJa/9IgNiQ8VrC7vZr42SEFm9Kw+UtcSq/B8TY2aF5sn4rLh8
 PwIDAQAB
 -----END PUBLIC KEY-----`;
 
+export const LEGACY_PROD_KEY_ID = "PUQ4cwt2n3Czt4aiW-DaXHttZIYebVUmhJVfZK1zgDw";
+export const LEGACY_STAGING_KEY_ID = "mulOAaj5iTIAWtzvYBstH24efBhTbD7tISvBTVJCvBA";
+const EMPTY_SHA256_B64URL = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU";
+
 export interface MkplaceConfig {
   storeId: string;
   accountId: string;
   keyId: string;
   privateKey: string;
   publicKey: string;
+  /** Mapa kid -> chave pública PEM aceitas no verificador durante a convivência de chaves (Passo 5 Mkplace). */
+  verificationKeys: Record<string, string>;
+  /** Confirma matematicamente que o kid configurado confere com o SHA-256 SPKI DER da chave privada ativa. */
+  kidMatchesPrivateKey: boolean;
   webviewUrl: string;
   webhookSecret: string;
   isMock: boolean;
@@ -97,6 +105,40 @@ export function formatPemKey(rawKey: string, type: "PRIVATE KEY" | "PUBLIC KEY" 
   return `-----BEGIN ${type}-----\n${formattedBody}\n-----END ${type}-----`;
 }
 
+/**
+ * Calcula o `kid` oficial da Mkplace (SHA-256 da chave pública em SPKI DER, base64url sem `=`)
+ * e extrai a chave pública PEM a partir de qualquer chave privada RSA (PKCS#8 ou PKCS#1).
+ */
+export function derivePublicKeyAndKidFromPrivateKey(
+  privateKeyPem: string
+): { publicKeyPem: string; kid: string } | null {
+  try {
+    const pubKeyObj = crypto.createPublicKey(privateKeyPem);
+    const spkiDer = pubKeyObj.export({ type: "spki", format: "der" });
+    const kid = base64UrlEncode(crypto.createHash("sha256").update(spkiDer).digest());
+    if (!kid || kid === EMPTY_SHA256_B64URL) return null;
+    const publicKeyPem = pubKeyObj.export({ type: "spki", format: "pem" }).toString().trim();
+    return { publicKeyPem, kid };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calcula o `kid` oficial da Mkplace a partir de uma chave pública PEM (SPKI).
+ */
+export function computeKidFromPublicKey(publicKeyPem: string): string | null {
+  try {
+    const pubKeyObj = crypto.createPublicKey(publicKeyPem);
+    const spkiDer = pubKeyObj.export({ type: "spki", format: "der" });
+    const kid = base64UrlEncode(crypto.createHash("sha256").update(spkiDer).digest());
+    if (!kid || kid === EMPTY_SHA256_B64URL) return null;
+    return kid;
+  } catch {
+    return null;
+  }
+}
+
 export function getMkplaceConfig(): MkplaceConfig {
   const env = typeof process !== "undefined" && process.env ? process.env : {};
   const hasRealKey = Boolean(env.MKPLACE_PRIVATE_KEY && env.MKPLACE_PRIVATE_KEY.length > 50);
@@ -104,30 +146,66 @@ export function getMkplaceConfig(): MkplaceConfig {
     ? formatPemKey(env.MKPLACE_PRIVATE_KEY!, "PRIVATE KEY")
     : DEFAULT_DEV_PRIVATE_KEY;
 
-  // Auto-detecta o KID correto com base no par de chaves RSA utilizado
-  let detectedKeyId = "mulOAaj5iTIAWtzvYBstH24efBhTbD7tISvBTVJCvBA"; // Default: Staging
-  let defaultPublicKey = DEFAULT_DEV_PUBLIC_KEY;
+  // Derivação criptográfica determinística da chave pública e do `kid` (funciona para PKCS#8 e PKCS#1)
+  const derived = derivePublicKeyAndKidFromPrivateKey(privateKey);
 
-  if (privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbBxVJ2tk1vLo1")) {
-    detectedKeyId = "PUQ4cwt2n3Czt4aiW-DaXHttZIYebVUmhJVfZK1zgDw"; // Chave de Produção Oficial
-    defaultPublicKey = DEFAULT_PROD_PUBLIC_KEY;
-  } else if (privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbjuornMIroe1d")) {
-    detectedKeyId = "mulOAaj5iTIAWtzvYBstH24efBhTbD7tISvBTVJCvBA"; // Chave de Homologação (Staging)
-    defaultPublicKey = DEFAULT_DEV_PUBLIC_KEY;
+  // Fallback seguro apenas caso o runtime não consiga derivar a chave pública
+  let detectedKeyId = derived?.kid || LEGACY_STAGING_KEY_ID;
+  let defaultPublicKey = derived?.publicKeyPem || DEFAULT_DEV_PUBLIC_KEY;
+
+  if (!derived) {
+    if (privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbBxVJ2tk1vLo1")) {
+      detectedKeyId = LEGACY_PROD_KEY_ID;
+      defaultPublicKey = DEFAULT_PROD_PUBLIC_KEY;
+    } else if (privateKey.includes("MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbjuornMIroe1d")) {
+      detectedKeyId = LEGACY_STAGING_KEY_ID;
+      defaultPublicKey = DEFAULT_DEV_PUBLIC_KEY;
+    }
   }
 
-  const finalKeyId = env.MKPLACE_KEY_ID && env.MKPLACE_KEY_ID !== "nfs-mkplace-rsa-v1"
-    ? env.MKPLACE_KEY_ID
-    : detectedKeyId;
+  const rawEnvKeyId = (env.MKPLACE_KEY_ID || env.MKPLACE_JWT_KID || "").trim();
+  const finalKeyId =
+    rawEnvKeyId && rawEnvKeyId !== "nfs-mkplace-rsa-v1"
+      ? rawEnvKeyId
+      : detectedKeyId;
+
+  const activePublicKey = env.MKPLACE_PUBLIC_KEY
+    ? formatPemKey(env.MKPLACE_PUBLIC_KEY, "PUBLIC KEY")
+    : defaultPublicKey;
+
+  const kidMatchesPrivateKey = Boolean(derived && derived.kid === finalKeyId);
+
+  // Mapa de chaves aceitas pelo verificador (Passo 5 Mkplace: convivência entre chave nova e antiga por `kid`)
+  const verificationKeys: Record<string, string> = {};
+  verificationKeys[finalKeyId] = activePublicKey;
+  if (derived && derived.kid !== finalKeyId) {
+    verificationKeys[derived.kid] = derived.publicKeyPem;
+  }
+
+  // Chave pública anterior explícita via variável de ambiente (rotação futura ou convivência explícita)
+  if (env.MKPLACE_PREVIOUS_PUBLIC_KEY && env.MKPLACE_PREVIOUS_PUBLIC_KEY.length > 50) {
+    const prevPubPem = formatPemKey(env.MKPLACE_PREVIOUS_PUBLIC_KEY, "PUBLIC KEY");
+    const prevKid = (env.MKPLACE_PREVIOUS_KEY_ID || "").trim() || computeKidFromPublicKey(prevPubPem);
+    if (prevKid && !verificationKeys[prevKid]) {
+      verificationKeys[prevKid] = prevPubPem;
+    }
+  }
+
+  // Convivência automática com a chave de produção atual (2026) durante a janela de migração,
+  // desligável imediatamente após o corte via MKPLACE_DISABLE_LEGACY_PROD_KEY=true ou remoção pós-corte.
+  const disableLegacyProd = String(env.MKPLACE_DISABLE_LEGACY_PROD_KEY || "").toLowerCase() === "true";
+  if (hasRealKey && !disableLegacyProd && !verificationKeys[LEGACY_PROD_KEY_ID]) {
+    verificationKeys[LEGACY_PROD_KEY_ID] = DEFAULT_PROD_PUBLIC_KEY;
+  }
 
   return {
     storeId: env.MKPLACE_STORE_ID || "RhOFkbZJIN",
     accountId: env.MKPLACE_ACCOUNT_ID || "RhOFkbZJIN",
     keyId: finalKeyId,
     privateKey,
-    publicKey: env.MKPLACE_PUBLIC_KEY
-      ? formatPemKey(env.MKPLACE_PUBLIC_KEY, "PUBLIC KEY")
-      : defaultPublicKey,
+    publicKey: activePublicKey,
+    verificationKeys,
+    kidMatchesPrivateKey,
     webviewUrl:
       env.MKPLACE_WEBVIEW_URL && !env.MKPLACE_WEBVIEW_URL.includes("vercel.app")
         ? env.MKPLACE_WEBVIEW_URL
@@ -267,9 +345,12 @@ export function generateMkplaceJwt(user: MkplaceTokenUser, expiresInSeconds = 86
 }
 
 /**
- * Valida a assinatura de um token JWT RS256 da Mkplace e extrai o payload.
+ * Valida a assinatura de um token JWT RS256 da Mkplace selecionando a chave pública pelo `kid`
+ * do cabeçalho (suporte nativo à janela de convivência de chaves — Passo 5 do guia Mkplace).
  */
-export function verifyMkplaceJwt(token: string): { valid: boolean; payload?: MkplaceJwtPayload; error?: string } {
+export function verifyMkplaceJwt(
+  token: string
+): { valid: boolean; payload?: MkplaceJwtPayload; keyId?: string; error?: string } {
   try {
     const parts = token.trim().split(".");
     if (parts.length !== 3) {
@@ -277,7 +358,28 @@ export function verifyMkplaceJwt(token: string): { valid: boolean; payload?: Mkp
     }
 
     const [headerB64, payloadB64, signatureB64] = parts;
+    const headerJson = JSON.parse(base64UrlDecode(headerB64)) as Partial<MkplaceJwtHeader>;
+    if (headerJson.alg && headerJson.alg !== "RS256") {
+      return { valid: false, error: `Algoritmo JWT não permitido: ${headerJson.alg} (esperado RS256).` };
+    }
+
     const config = getMkplaceConfig();
+    const tokenKid = typeof headerJson.kid === "string" ? headerJson.kid.trim() : "";
+
+    let verificationPublicKey: string | undefined;
+    if (tokenKid) {
+      verificationPublicKey = config.verificationKeys[tokenKid];
+      if (!verificationPublicKey) {
+        return {
+          valid: false,
+          keyId: tokenKid,
+          error: `No credentials found for the provided 'kid' value (${tokenKid}).`,
+        };
+      }
+    } else {
+      verificationPublicKey = config.publicKey;
+    }
+
     const dataToVerify = `${headerB64}.${payloadB64}`;
     const signatureBuf = Buffer.from(signatureB64.replace(/-/g, "+").replace(/_/g, "/"), "base64");
 
@@ -286,30 +388,34 @@ export function verifyMkplaceJwt(token: string): { valid: boolean; payload?: Mkp
       const verifier = crypto.createVerify("SHA256");
       verifier.update(dataToVerify);
       verifier.end();
-      isSignatureValid = verifier.verify(config.publicKey, signatureBuf);
+      isSignatureValid = verifier.verify(verificationPublicKey, signatureBuf);
     } catch {
       try {
         const verifier = crypto.createVerify("RSA-SHA256");
         verifier.update(dataToVerify);
         verifier.end();
-        isSignatureValid = verifier.verify(config.publicKey, signatureBuf);
+        isSignatureValid = verifier.verify(verificationPublicKey, signatureBuf);
       } catch {
-        isSignatureValid = crypto.verify("SHA256", Buffer.from(dataToVerify), config.publicKey, signatureBuf);
+        isSignatureValid = crypto.verify("SHA256", Buffer.from(dataToVerify), verificationPublicKey, signatureBuf);
       }
     }
 
     if (!isSignatureValid) {
-      return { valid: false, error: "Assinatura RS256 inválida para a chave pública registrada." };
+      return {
+        valid: false,
+        keyId: tokenKid || config.keyId,
+        error: "Assinatura RS256 inválida para a chave pública registrada.",
+      };
     }
 
     const payloadJson = JSON.parse(base64UrlDecode(payloadB64));
     const now = Math.floor(Date.now() / 1000);
 
     if (payloadJson.exp && payloadJson.exp < now) {
-      return { valid: false, error: "Token expirado.", payload: payloadJson };
+      return { valid: false, keyId: tokenKid || config.keyId, error: "Token expirado.", payload: payloadJson };
     }
 
-    return { valid: true, payload: payloadJson };
+    return { valid: true, keyId: tokenKid || config.keyId, payload: payloadJson };
   } catch (err: any) {
     return { valid: false, error: err.message || "Erro ao verificar JWT" };
   }
