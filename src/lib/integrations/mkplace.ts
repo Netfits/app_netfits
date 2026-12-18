@@ -215,8 +215,8 @@ function base64UrlDecode(str: string): string {
 
 export interface MkplaceTokenUser {
   id: string;
-  fullName: string;
-  email: string;
+  fullName?: string;
+  email?: string;
   cpf?: string;
   phone?: string;
 }
@@ -227,6 +227,11 @@ export interface MkplaceJwtHeader {
   kid: string;
 }
 
+/**
+ * Payload estrito sem PII conforme especificação de segurança Rock / Mkplace (18/12/2026) e LGPD.
+ * Dados pessoais (nome, e-mail, CPF, telefone, endereço) NUNCA trafegam no JWT de URL (?token=);
+ * a loja busca o perfil completo via GET /customer/profile autenticado por este token.
+ */
 export interface MkplaceJwtPayload {
   exp: number;
   iat: number;
@@ -236,22 +241,14 @@ export interface MkplaceJwtPayload {
   realm_access: {
     roles: string[];
   };
-  scope: "email openid profile";
-  email_verified: boolean;
   clientId: "customer-services";
   customerId: string;
-  name: string;
-  preferred_username: string;
   storeId: string;
-  email: string;
-  document?: string;
-  cpf?: string;
-  phone?: string;
 }
 
 /**
  * Gera um token JWT assinado com algoritmo RS256 em estrita conformidade com
- * o contrato exigido pela Rock Encantech (Mkplace).
+ * o contrato exigido pela Rock Encantech (Mkplace) — sem dados pessoais (PII-free).
  */
 export function generateMkplaceJwt(user: MkplaceTokenUser, expiresInSeconds = 86400): string {
   const config = getMkplaceConfig();
@@ -264,8 +261,6 @@ export function generateMkplaceJwt(user: MkplaceTokenUser, expiresInSeconds = 86
   };
 
   const customerId = user.id;
-  const rawCpf = (user.cpf || (user as any).document || "").replace(/\D/g, "");
-  const rawPhone = (user.phone || "").replace(/\D/g, "");
 
   const payload: MkplaceJwtPayload = {
     exp: now + expiresInSeconds,
@@ -281,16 +276,9 @@ export function generateMkplaceJwt(user: MkplaceTokenUser, expiresInSeconds = 86
         `profile:customerId=${customerId}`,
       ],
     },
-    scope: "email openid profile",
-    email_verified: true,
     clientId: "customer-services",
     customerId,
-    name: user.fullName || "Atleta Netfits",
-    preferred_username: user.email,
     storeId: config.storeId,
-    email: user.email,
-    ...(rawCpf ? { document: rawCpf, cpf: rawCpf } : {}),
-    ...(rawPhone ? { phone: rawPhone } : {}),
   };
 
   const headerEncoded = base64UrlEncode(JSON.stringify(header));

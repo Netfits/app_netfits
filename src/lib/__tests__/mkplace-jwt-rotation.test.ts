@@ -198,4 +198,62 @@ describe("Mkplace JWT RS256 Key Rotation & Zero-Downtime Coexistence", () => {
     expect(noneRes.valid).toBe(false);
     expect(noneRes.error).toContain("RS256");
   });
+
+  it("emits strictly PII-free JWT payload matching Mkplace allowlist (no name, email, cpf, document, phone)", () => {
+    const pair = generateTestRsaKeyPair("pkcs8");
+    process.env.MKPLACE_PRIVATE_KEY = pair.privateKey;
+    process.env.MKPLACE_KEY_ID = pair.expectedKid;
+
+    const token = generateMkplaceJwt(TEST_USER);
+    const [, payloadB64] = token.split(".");
+    const rawPayloadJson = Buffer.from(payloadB64, "base64url").toString("utf8");
+    const payload = JSON.parse(rawPayloadJson);
+
+    // Exact 9 allowed keys requested by Rock/Mkplace (18/12/2026)
+    expect(Object.keys(payload).sort()).toEqual([
+      "azp",
+      "clientId",
+      "customerId",
+      "exp",
+      "iat",
+      "realm_access",
+      "storeId",
+      "sub",
+      "typ",
+    ]);
+
+    expect(payload.sub).toBe(TEST_USER.id);
+    expect(payload.customerId).toBe(TEST_USER.id);
+    expect(payload.typ).toBe("Bearer");
+    expect(payload.azp).toBe("customer-services");
+    expect(payload.clientId).toBe("customer-services");
+    expect(payload.storeId).toBe("RhOFkbZJIN");
+    expect(payload.realm_access).toEqual({
+      roles: [
+        "profile:roles=STORE",
+        "profile:accountId=RhOFkbZJIN",
+        "profile:storeId=RhOFkbZJIN",
+        `profile:customerId=${TEST_USER.id}`,
+      ],
+    });
+    expect(payload.exp - payload.iat).toBe(86400);
+
+    // Zero PII fields and zero PII values anywhere in the encoded payload
+    for (const forbidden of [
+      "name",
+      "preferred_username",
+      "email",
+      "document",
+      "cpf",
+      "phone",
+      "scope",
+      "email_verified",
+    ]) {
+      expect(payload[forbidden]).toBeUndefined();
+    }
+    expect(rawPayloadJson).not.toContain(TEST_USER.fullName);
+    expect(rawPayloadJson).not.toContain(TEST_USER.email);
+    expect(rawPayloadJson).not.toContain(TEST_USER.cpf);
+    expect(rawPayloadJson).not.toContain(TEST_USER.phone);
+  });
 });

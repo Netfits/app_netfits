@@ -121,6 +121,14 @@ async function main() {
       sub: "dry_run_check",
       typ: "Bearer",
       azp: "customer-services",
+      realm_access: {
+        roles: [
+          "profile:roles=STORE",
+          "profile:accountId=RhOFkbZJIN",
+          "profile:storeId=RhOFkbZJIN",
+          "profile:customerId=dry_run_check",
+        ],
+      },
       clientId: "customer-services",
       customerId: "dry_run_check",
       storeId: "RhOFkbZJIN",

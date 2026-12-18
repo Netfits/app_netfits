@@ -8,6 +8,8 @@ import {
 } from "./user-resolver.ts";
 import {
   generateMkplaceJwt,
+  verifyMkplaceJwt,
+  decodeMkplaceJwtWithoutVerification,
   buildMkplaceProfile,
   buildMkplaceLoyaltyWallet,
   processMkplaceOrderNotification,
@@ -56,6 +58,84 @@ function isResendSuccess(res: any): boolean {
   return Boolean(res && (res.id || res.success === true));
 }
 
+function hydrateD1UserRecord(row: any): any {
+  if (!row) return null;
+  let meta: Record<string, any> = {};
+  if (typeof row.metadata === "string" && row.metadata.trim().startsWith("{")) {
+    try {
+      meta = JSON.parse(row.metadata);
+    } catch {
+      meta = {};
+    }
+  } else if (row.metadata && typeof row.metadata === "object") {
+    meta = row.metadata;
+  }
+  return {
+    ...meta,
+    id: row.id || meta.id,
+    email: row.email || meta.email || "",
+    cpf: row.cpf || meta.cpf || "",
+    fullName: row.fullName || meta.fullName || meta.name || "Atleta Netfits",
+    phone: row.phone || meta.phone || "",
+    nfsBalance: typeof row.nfsBalance === "number" ? row.nfsBalance : (meta.nfsBalance ?? 0),
+    address: row.address || meta.address || "",
+    zipcode: row.zipcode || meta.zipcode || "",
+    street: row.street || meta.street || "",
+    number: row.number || meta.number || "",
+    neighborhood: row.neighborhood || meta.neighborhood || "",
+    city: row.city || meta.city || "",
+    state: row.state || meta.state || "",
+  };
+}
+
+/**
+ * Resolve o usuário autenticado via JWT (agora estritamente sem PII) consultando
+ * Cloudflare D1 primeiro (SSOT) para garantir perfil completo mesmo em Worker frio.
+ */
+async function resolveAuthenticatedRockUser(authHeader: string | null): Promise<any> {
+  if (!authHeader) return null;
+  const cleanToken = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!cleanToken) return null;
+
+  let lookupIdentifier: string | null = null;
+  try {
+    const verification = verifyMkplaceJwt(cleanToken);
+    if (verification.valid && verification.payload) {
+      lookupIdentifier = verification.payload.customerId || verification.payload.sub || null;
+    }
+  } catch {
+    // Fallback below
+  }
+  if (!lookupIdentifier) {
+    const decoded = decodeMkplaceJwtWithoutVerification(cleanToken);
+    if (decoded) {
+      lookupIdentifier = decoded.customerId || decoded.sub || null;
+    } else {
+      lookupIdentifier = cleanToken;
+    }
+  }
+
+  if (lookupIdentifier && d1Service.isAvailable()) {
+    try {
+      const d1Row = await d1Service.findUser(lookupIdentifier);
+      if (d1Row) {
+        const hydrated = hydrateD1UserRecord(d1Row);
+        const existingIdx = serverState.users.findIndex((u) => u && u.id === hydrated.id);
+        if (existingIdx >= 0) {
+          serverState.users[existingIdx] = { ...serverState.users[existingIdx], ...hydrated };
+          return serverState.users[existingIdx];
+        }
+        serverState.users.push(hydrated);
+        return hydrated;
+      }
+    } catch (err) {
+      console.warn("[Rock Auth D1-First] Fallback to serverState:", err);
+    }
+  }
+
+  return resolveUserFromToken(authHeader, serverState.users);
+}
+
 export async function handleRockRoutes(
   req: Request,
   url: URL,
@@ -86,7 +166,7 @@ export async function handleRockRoutes(
       url.searchParams.get("token") ||
       url.searchParams.get("customerToken");
 
-    const user = resolveUserFromToken(authHeader, serverState.users);
+    const user = await resolveAuthenticatedRockUser(authHeader);
     if (!user) {
       return new Response(
         JSON.stringify({ error: "Unauthorized", message: "Token de autenticação ausente ou inválido" }),
@@ -189,7 +269,7 @@ export async function handleRockRoutes(
       req.headers.get("x-api-key") ||
       url.searchParams.get("token");
 
-    const user = resolveUserFromToken(authHeader, serverState.users);
+    const user = await resolveAuthenticatedRockUser(authHeader);
     if (!user) {
       return new Response(
         JSON.stringify({ error: "Unauthorized", message: "Token de autenticação ausente ou inválido" }),
@@ -224,7 +304,7 @@ export async function handleRockRoutes(
 
   if (isPointsEndpoint) {
     const authHeader = req.headers.get("Authorization") || url.searchParams.get("token");
-    const user = resolveUserFromToken(authHeader, serverState.users);
+    const user = await resolveAuthenticatedRockUser(authHeader);
     if (!user) {
       return new Response(
         JSON.stringify({ error: "Unauthorized", message: "Token de autenticação ausente ou inválido" }),
