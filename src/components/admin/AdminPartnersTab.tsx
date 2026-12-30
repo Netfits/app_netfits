@@ -3,7 +3,7 @@ import { Handshake, ShoppingBag, DollarSign, Star } from "lucide-react";
 import { toast } from "sonner";
 import { KpiCard, PaginationControls } from "./admin-ui";
 import { useOperationalParams } from "@/lib/operational-params-store";
-import { SandboxPartner, SandboxOrder } from "@/lib/shared-sandbox-store";
+import { SandboxPartner, SandboxOrder, isValidPaidOrder } from "@/lib/shared-sandbox-store";
 
 export interface PartnerAdminItem {
   id: string;
@@ -122,7 +122,7 @@ export const PARTNERS_DATABASE: PartnerAdminItem[] = [
   {
     id: "partner_fibios",
     name: "Clínica Fibios",
-    category: "Medicina Esportiva & Nutrologia",
+    category: "Medicina do Estilo de Vida & Longevidade",
     iconEmoji: "🩺",
     status: "Ativo",
     contractTier: "Clínica Especialista",
@@ -205,15 +205,22 @@ export function AdminPartnersTab({
 
   const selectedPartnerObj = realPartners.find((p) => p.id === selectedPartnerId);
   const partnerFilterName = selectedPartnerObj ? (selectedPartnerObj.tradeName || selectedPartnerObj.companyName || "").toLowerCase() : "";
+  const validRealOrders = (realOrders || []).filter(isValidPaidOrder);
   const selectedPartnerOrders = isReal
-    ? realOrders.filter((o: SandboxOrder) => {
-        if (selectedPartnerId === "none" || !selectedPartnerId) return false;
-        if (!partnerFilterName) return true; // all
-        return (o.sellerName || "").toLowerCase().includes(partnerFilterName);
-      })
+    ? (realPartners.length === 0 || selectedPartnerId === "none" || !selectedPartnerId
+        ? []
+        : validRealOrders.filter((o: SandboxOrder) => {
+            if (!partnerFilterName) {
+              return realPartners.some((p) =>
+                (o.sellerName || "").toLowerCase().includes((p.tradeName || p.companyName || "").toLowerCase())
+              );
+            }
+            return (o.sellerName || "").toLowerCase().includes(partnerFilterName);
+          }))
     : [];
   const selectedPartnerGmv = selectedPartnerOrders.reduce((acc, o: SandboxOrder) => acc + Number(o.amountBrl ?? o.summary?.finalPrice ?? 0), 0);
-  const selectedPartnerNetfitsRev = selectedPartnerGmv * ((operationalParams.netfitsTakeRatePctFromGmv ?? 6.0) / 100);
+  const takeRatePct = operationalParams.netfitsTakeRatePctFromGmv ?? 6.0;
+  const selectedPartnerNetfitsRev = selectedPartnerGmv * (takeRatePct / 100);
 
   return (
     <div className="space-y-6">
@@ -285,13 +292,13 @@ export function AdminPartnersTab({
           periodBadge={shortLabel}
         />
         <KpiCard
-          title="Comissão Netfits (15%)"
+          title={`Comissão Netfits (${takeRatePct}%)`}
           value={isReal ? `R$ ${selectedPartnerNetfitsRev.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}` : `R$ ${((selectedPartner?.netfitsRevenueBrl ?? 0) * pf).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`}
-          change={isReal ? `${operationalParams.netfitsTakeRatePctFromGmv ?? 6.0}% take-rate` : "+24.5%"}
+          change={isReal ? `${takeRatePct}% take-rate` : "+24.5%"}
           positive={true}
           icon={DollarSign}
           subtext={isReal ? "Receita bruta apurada" : "Receita direta gerada"}
-          periodBadge={shortLabel}
+          periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
         <KpiCard
           title="NPS &amp; Conversão"

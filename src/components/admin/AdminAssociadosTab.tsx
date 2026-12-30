@@ -4,7 +4,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useOperationalParams } from "@/lib/operational-params-store";
-import { SandboxUser, SandboxOrder } from "@/lib/shared-sandbox-store";
+import { SandboxUser, SandboxOrder, isValidPaidOrder, isInternalSystemAccount } from "@/lib/shared-sandbox-store";
 import { KpiCard, PaginationControls } from "./admin-ui";
 
 export interface AssociadoAdminItem {
@@ -133,7 +133,7 @@ export function AdminAssociadosTab({
   const [newAssocEmail, setNewAssocEmail] = useState("");
   const [newAssocPhone, setNewAssocPhone] = useState("");
   const [newAssocHandle, setNewAssocHandle] = useState("");
-  const [newAssocSpecialty, setNewAssocSpecialty] = useState("Médico / Nutrologia Esportiva");
+  const [newAssocSpecialty, setNewAssocSpecialty] = useState("Assessoria Esportiva / Treinador");
   const [newAssocCity, setNewAssocCity] = useState("São Paulo - SP");
   const [createdInviteLinks, setCreatedInviteLinks] = useState<{
     associadoName: string;
@@ -154,8 +154,8 @@ export function AdminAssociadosTab({
 
     const cleanName = newAssocName.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     const assocCode = `${cleanName.slice(0, 6) || "ASSOC"}-NETFITS`;
-    const appLink = `https://app.netfits.com.br/r/${assocCode}`;
-    const portalLink = `https://app.netfits.com.br/associados/painel?code=${assocCode}`;
+    const appLink = `https://www.netfits.com.br/r/${assocCode}`;
+    const portalLink = `https://www.netfits.com.br/associados/painel?code=${assocCode}`;
 
     const newAssoc: AssociadoAdminItem = {
       id: `assoc_admin_${Date.now()}`,
@@ -208,20 +208,26 @@ export function AdminAssociadosTab({
   const [associadosPage, setAssociadosPage] = useState<number>(1);
   const itemsPerPage = 8;
 
-  // Se isReal for true, constrói a lista estritamente a partir do banco Cloudflare D1
+  // Se isReal for true, constrói a lista estritamente a partir do banco Cloudflare D1 (excluindo contas internas e pedidos cancelados)
+  const validRealOrders = React.useMemo(
+    () => (realOrders || []).filter(isValidPaidOrder),
+    [realOrders]
+  );
+
   const displayList = React.useMemo(() => {
     if (!isReal) return associadosList;
 
     const realAssocs = sandboxUsersList.filter(
       (u) =>
-        u.type === "associado" ||
-        u.userCategory === "associado" ||
-        (u.referralCode && sandboxUsersList.some((other) => other.referredBy === u.referralCode))
+        !isInternalSystemAccount(u) &&
+        (u.type === "associado" ||
+          u.userCategory === "associado" ||
+          (u.referralCode && sandboxUsersList.some((other) => other.referredBy === u.referralCode)))
     );
 
     const items: AssociadoAdminItem[] = realAssocs.map((u) => {
       const captured = sandboxUsersList.filter((other) => other.referredBy === u.referralCode);
-      const assocOrders = realOrders.filter((o: SandboxOrder) => {
+      const assocOrders = validRealOrders.filter((o: SandboxOrder) => {
         const buyer = sandboxUsersList.find((bu) => bu.id === o.userId);
         return buyer?.referredBy === u.referralCode || o.referralCode === u.referralCode;
       });
@@ -237,7 +243,7 @@ export function AdminAssociadosTab({
         id: u.id,
         name: u.fullName,
         handle: `@${u.fullName.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
-        category: isMed ? "Médico(a) Sócio(a) Fibios" : (u.userCategory || "Associado"),
+        category: isMed ? "Médico(a) Sócio(a) Fibios" : (u.type === "associado" || u.userCategory === "associado" ? "Associado" : "Embaixador MGM"),
         code: u.referralCode || "NFS",
         referralCode: u.referralCode,
         exclusiveUrl: `https://www.netfits.com.br/r/${u.referralCode}`,
@@ -267,7 +273,7 @@ export function AdminAssociadosTab({
     const consolidated: AssociadoAdminItem = {
       id: "assoc_all",
       name: "Visão Consolidada (Rede Oficial D1)",
-      handle: `${items.length} Associados Oficiais`,
+      handle: `${items.length} Indicadores / Associados Oficiais`,
       category: "Geral",
       code: "TODOS",
       capturedUsers: totalCaptured,
@@ -277,7 +283,7 @@ export function AdminAssociadosTab({
       commissionBrl: totalComm,
       payoutStatus: "Pago",
       syntheticActions: {
-        shopPurchases: realOrders.length,
+        shopPurchases: items.reduce((acc, i) => acc + (i.syntheticActions?.shopPurchases ?? 0), 0),
         postsViewed: 0,
         videosWatched: 0,
         shares: 0,
@@ -286,7 +292,7 @@ export function AdminAssociadosTab({
     };
 
     return [consolidated, ...items];
-  }, [isReal, associadosList, sandboxUsersList, realOrders, operationalParams]);
+  }, [isReal, associadosList, sandboxUsersList, validRealOrders, operationalParams]);
 
   const toggleSpecialistBadge = (id: string) => {
     setAssociadosList((prev) =>
@@ -307,24 +313,12 @@ export function AdminAssociadosTab({
 
   const selectedAssociado = displayList.find((a) => a.id === selectedAssociadoId) || displayList[0];
 
-  const selectedAssocOrders = isReal
-    ? realOrders.filter((o: SandboxOrder) => {
-        if (selectedAssociadoId === "none" || !selectedAssociadoId) return false;
-        const curAssoc = realAssociadosList.find((a) => a.id === selectedAssociadoId);
-        if (!curAssoc) return false;
-        const buyer = sandboxUsersList.find((u) => u.id === o.userId);
-        return buyer?.referredBy === curAssoc.referralCode || o.referralCode === curAssoc.referralCode;
-      })
-    : [];
-
-  const selectedAssocGmv = selectedAssocOrders.reduce(
-    (acc, o: SandboxOrder) => acc + Number(o.amountBrl ?? o.summary?.finalPrice ?? 0),
-    0
-  );
-  const selectedAssocNetfitsRev =
-    selectedAssocGmv * ((operationalParams.netfitsTakeRatePctFromGmv ?? 6.0) / 100);
-  const selectedAssocCommission =
-    selectedAssocNetfitsRev * ((operationalParams.associadoShareOfNetfitsRevenuePct ?? 10.0) / 100);
+  const selectedAssocOrdersCount = isReal
+    ? (selectedAssociado?.syntheticActions?.shopPurchases ?? 0)
+    : 0;
+  const selectedAssocGmv = isReal ? (selectedAssociado?.gmvBrl ?? 0) : 0;
+  const selectedAssocNetfitsRev = isReal ? (selectedAssociado?.netfitsRevenueBrl ?? 0) : 0;
+  const selectedAssocCommission = isReal ? (selectedAssociado?.commissionBrl ?? 0) : 0;
 
   return (
     <div className="space-y-6">
@@ -356,14 +350,14 @@ export function AdminAssociadosTab({
               className="bg-transparent text-xs font-bold text-white focus:outline-none pr-4 cursor-pointer"
             >
               {isReal ? (
-                realAssociadosCount === 0 ? (
-                  <option value="none" className="bg-zinc-900 text-white">
-                    Nenhum associado no Banco Real
+                displayList.length <= 1 ? (
+                  <option value="assoc_all" className="bg-zinc-900 text-white">
+                    Nenhum associado ou indicador no Banco Real
                   </option>
                 ) : (
-                  realAssociadosList.map((a) => (
+                  displayList.map((a) => (
                     <option key={a.id} value={a.id} className="bg-zinc-900 text-white">
-                      {a.fullName} ({a.email || a.id})
+                      {a.name} ({a.code})
                     </option>
                   ))
                 )
@@ -384,14 +378,14 @@ export function AdminAssociadosTab({
           title="Tamanho da Carteira"
           value={
             isReal
-              ? realAssociadosCount.toLocaleString("pt-BR")
+              ? (selectedAssociado?.capturedUsers ?? 0).toLocaleString("pt-BR")
               : Math.round((selectedAssociado?.capturedUsers ?? 0) * Math.min(1, pf * 1.1)).toLocaleString("pt-BR")
           }
-          change={isReal ? `${realAssociadosCount} associados reais` : "+12.4%"}
+          change={isReal ? `${realAssociadosCount} associados comerciais • ${Math.max(0, displayList.length - 1)} indicadores` : "+12.4%"}
           positive={true}
           icon={Users}
-          subtext={isReal ? "Cadastrados no banco de dados" : `Retenção ativa: ${selectedAssociado.retentionRatePct}%`}
-          periodBadge={shortLabel}
+          subtext={isReal ? "Atletas captados via código MGM no D1" : `Retenção ativa: ${selectedAssociado.retentionRatePct}%`}
+          periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
         <KpiCard
           title="GMV do Shopping (R$)"
@@ -400,11 +394,11 @@ export function AdminAssociadosTab({
               ? `R$ ${selectedAssocGmv.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
               : `R$ ${((selectedAssociado?.gmvBrl ?? 0) * pf).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
           }
-          change={isReal ? `${selectedAssocOrders.length} compras vinculadas` : "+18.2%"}
+          change={isReal ? `${selectedAssocOrdersCount} compras válidas vinculadas` : "+18.2%"}
           positive={true}
           icon={ShoppingBag}
-          subtext={isReal ? `${selectedAssocOrders.length} vendas na carteira` : "Vendas na carteira"}
-          periodBadge={shortLabel}
+          subtext={isReal ? `${selectedAssocOrdersCount} vendas pagas na carteira` : "Vendas na carteira"}
+          periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
         <KpiCard
           title="Receita Netfits (Take-Rate)"

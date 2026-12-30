@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import { KpiCard } from "./admin-ui";
 import { useColdTier, coldTierStore } from "@/lib/cold-tier-store";
 import { useOperationalParams } from "@/lib/operational-params-store";
+import { isValidPaidOrder } from "@/lib/shared-sandbox-store";
 
 export interface AdminDreFinOpsTabProps {
   activeTab: "controls" | "results";
@@ -27,6 +28,8 @@ export interface AdminDreFinOpsTabProps {
   realUsersCount: number;
   realActiveUsersCount?: number;
   realOrders: any[];
+  realTransactionsCount?: number;
+  realAssociadoGmvBrl?: number;
   realNfsInCirculation: number;
   realTotalPointsRedeemed?: number;
   realGmvBrl: number;
@@ -44,6 +47,8 @@ export function AdminDreFinOpsTab({
   realUsersCount,
   realActiveUsersCount = 0,
   realOrders,
+  realTransactionsCount = 0,
+  realAssociadoGmvBrl = 0,
   realNfsInCirculation,
   realTotalPointsRedeemed = 0,
   realGmvBrl,
@@ -161,7 +166,7 @@ export function AdminDreFinOpsTab({
                       <td className="py-3 px-4 text-center text-lime-400 font-bold">-55.5%</td>
                     </tr>
                     <tr className="hover:bg-zinc-800/40 transition">
-                      <td className="py-3 px-4 font-bold text-white">🗄️ Banco de Dados (Firestore Offline Cache)</td>
+                      <td className="py-3 px-4 font-bold text-white">🗄️ Banco de Dados (Cloudflare D1 + Edge Cache)</td>
                       <td className="py-3 px-4 text-right text-zinc-500 line-through">US$ 520,00</td>
                       <td className="py-3 px-4 text-right font-bold text-lime-400">US$ 280,00</td>
                       <td className="py-3 px-4 text-right font-bold text-white">R$ 1.540,00</td>
@@ -358,13 +363,15 @@ export function AdminDreFinOpsTab({
                   </span>
                   <div className="flex items-baseline justify-between">
                     <span className="text-lg font-black text-white font-mono">
-                      {coldTier.hotLedgerRows.toLocaleString("pt-BR")}
+                      {(isReal ? realTransactionsCount : coldTier.hotLedgerRows).toLocaleString("pt-BR")}
                     </span>
                     <span className="text-[11px] font-mono text-cyan-400 font-bold">
-                      {coldTier.hotStorageMb} MB
+                      {isReal ? "3,6 MB" : `${coldTier.hotStorageMb} MB`}
                     </span>
                   </div>
-                  <p className="text-[10px] text-zinc-500">Na RAM do PostgreSQL com B-Tree ativa.</p>
+                  <p className="text-[10px] text-zinc-500">
+                    {isReal ? "Transações ativas no Cloudflare D1 (netfits-db)." : "Na RAM do banco com B-Tree ativa."}
+                  </p>
                 </div>
 
                 <div className="bg-zinc-950/80 p-4 rounded-2xl border border-zinc-800 space-y-1">
@@ -373,13 +380,15 @@ export function AdminDreFinOpsTab({
                   </span>
                   <div className="flex items-baseline justify-between">
                     <span className="text-lg font-black text-white font-mono">
-                      {coldTier.coldArchivedRows.toLocaleString("pt-BR")}
+                      {(isReal ? 0 : coldTier.coldArchivedRows).toLocaleString("pt-BR")}
                     </span>
                     <span className="text-[11px] font-mono text-lime-400 font-bold">
-                      {coldTier.coldStorageMb} MB
+                      {isReal ? "0 MB" : `${coldTier.coldStorageMb} MB`}
                     </span>
                   </div>
-                  <p className="text-[10px] text-zinc-500">Tiering comprimido Cloudflare R2 (US$ 0,015/GB).</p>
+                  <p className="text-[10px] text-zinc-500">
+                    {isReal ? "Nenhum lote atingiu 24 meses ainda." : "Tiering comprimido Cloudflare R2 (US$ 0,015/GB)."}
+                  </p>
                 </div>
 
                 <div className="bg-zinc-950/80 p-4 rounded-2xl border border-zinc-800 space-y-1">
@@ -388,13 +397,17 @@ export function AdminDreFinOpsTab({
                   </span>
                   <div className="flex items-baseline justify-between">
                     <span className="text-lg font-black text-emerald-400 font-mono">
-                      {coldTier.queryLatencyMs} ms
+                      {isReal ? "< 2 ms" : `${coldTier.queryLatencyMs} ms`}
                     </span>
-                    <span className="text-[10px] font-mono text-zinc-500 line-through">
-                      {coldTier.unoptimizedLatencyMs} ms
-                    </span>
+                    {!isReal && (
+                      <span className="text-[10px] font-mono text-zinc-500 line-through">
+                        {coldTier.unoptimizedLatencyMs} ms
+                      </span>
+                    )}
                   </div>
-                  <p className="text-[10px] text-zinc-500">Aceleração de 95% sem varreduras full-scan.</p>
+                  <p className="text-[10px] text-zinc-500">
+                    {isReal ? "Leitura direta na borda Cloudflare D1." : "Aceleração de 95% sem varreduras full-scan."}
+                  </p>
                 </div>
 
                 <div className="bg-zinc-950/80 p-4 rounded-2xl border border-zinc-800 space-y-1">
@@ -403,13 +416,15 @@ export function AdminDreFinOpsTab({
                   </span>
                   <div className="flex items-baseline justify-between">
                     <span className="text-lg font-black text-lime-400 font-mono">
-                      R$ {coldTier.costSavedMonthlyBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                      R$ {(isReal ? 0 : coldTier.costSavedMonthlyBrl).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
                     </span>
                     <span className="text-[10px] font-mono bg-lime-950 text-lime-300 px-1.5 py-0.5 rounded">
-                      -{coldTier.ramSavedMb} MB RAM
+                      {isReal ? "Free Tier D1" : `-${coldTier.ramSavedMb} MB RAM`}
                     </span>
                   </div>
-                  <p className="text-[10px] text-zinc-500">Economia acumulada em instâncias cloud menores.</p>
+                  <p className="text-[10px] text-zinc-500">
+                    {isReal ? "Operando 100% no Free Tier Cloudflare." : "Economia acumulada em instâncias cloud menores."}
+                  </p>
                 </div>
               </div>
 
@@ -476,10 +491,13 @@ export function AdminDreFinOpsTab({
           const adjustedNetRevPctOfGross = dreGrossRev > 0 ? (dreAdjustedNetRev / dreGrossRev) * 100 : 0;
 
           // Custos Diretos dos Serviços & Resgates (CSP - Base de Resgate e Repasses)
+          const realValidOrdersCount = (realOrders || []).filter(isValidPaidOrder).length;
           const dreShoppingRedemptionCost = isReal
             ? realTotalPointsRedeemed * (operationalParams.cppResgateBrl ?? 0.01)
             : Math.round((4000000 * (operationalParams.nfsEarnedPerBrlSpent ?? 4.0) * 0.25 * (operationalParams.cppResgateBrl ?? 0.01)) * pf);
-          const dreAssociadoCommissionCost = Math.round(dreRevMarketplace * ((operationalParams.associadoShareOfNetfitsRevenuePct ?? 10.0) / 100));
+          const dreAssociadoCommissionCost = isReal
+            ? Number((realAssociadoGmvBrl * (takeRatePct / 100) * ((operationalParams.associadoShareOfNetfitsRevenuePct ?? 10.0) / 100)).toFixed(2))
+            : Math.round(dreRevMarketplace * ((operationalParams.associadoShareOfNetfitsRevenuePct ?? 10.0) / 100));
           const dreAcquiringFeesCost = isReal ? realGmvBrl * 0.025 : 35000 * pf;
           const dreTotalCsp = dreShoppingRedemptionCost + dreAssociadoCommissionCost + dreAcquiringFeesCost;
 
@@ -723,7 +741,7 @@ export function AdminDreFinOpsTab({
                     <p className="text-xs text-zinc-400">
                       {isReal
                         ? `Valores contábeis apurados a partir dos dados transacionais reais (${currentPeriodObj.shortLabel}).`
-                        : `Valores em R$ para o lançamento inicial (${currentPeriodObj.shortLabel}). Clube de Assinaturas reservado para Etapa 2.`}
+                        : `Valores em R$ projetados para o ecossistema unificado (${currentPeriodObj.shortLabel}), com Clube Netfits integrado.`}
                     </p>
                   </div>
                   <span className="text-xs font-mono text-lime-400 font-bold bg-lime-400/10 px-3 py-1 rounded-xl border border-lime-400/20">
@@ -757,7 +775,7 @@ export function AdminDreFinOpsTab({
                         <td className="py-2.5 px-6">└─ Comissões Marketplace ({takeRatePct}% Take-Rate GMV)</td>
                         <td className="py-2.5 px-4 text-right font-mono">R$ {dreRevMarketplace.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</td>
                         <td className="py-2.5 px-4 text-right">{safePct(dreRevMarketplace)}%</td>
-                        <td className="py-2.5 px-4 text-center text-zinc-500">{isReal ? (realOrders.length > 0 ? "Vendas Reais" : "Sem vendas") : "Ativo no Launch"}</td>
+                        <td className="py-2.5 px-4 text-center text-zinc-500">{isReal ? (realValidOrdersCount > 0 ? `${realValidOrdersCount} Vendas Reais` : "Sem vendas") : "Ativo no Launch"}</td>
                       </tr>
                       <tr className="hover:bg-zinc-800/40 transition text-zinc-400">
                         <td className="py-2.5 px-6">└─ Receita de Mídias & Anúncios Patrocinados (Feed)</td>

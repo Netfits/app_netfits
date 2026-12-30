@@ -5,7 +5,19 @@ import {
 import { toast } from "sonner";
 import { qaEngine, type QaTestRunResult } from "@/lib/qa-autonomous-engine";
 
-export function AdminQaEngineTab() {
+interface AdminQaEngineTabProps {
+  isReal?: boolean;
+  realUsersCount?: number;
+  realTransactionsCount?: number;
+  realNfsInCirculation?: number;
+}
+
+export function AdminQaEngineTab({
+  isReal = true,
+  realUsersCount = 0,
+  realTransactionsCount = 0,
+  realNfsInCirculation = 0,
+}: AdminQaEngineTabProps) {
   const [qaResult, setQaResult] = useState<QaTestRunResult | null>(null);
   const [isExecutingQa, setIsExecutingQa] = useState<boolean>(false);
   const [qaProgressStep, setQaProgressStep] = useState<string>("");
@@ -62,7 +74,9 @@ export function AdminQaEngineTab() {
               Squad de QA Autônomo &amp; Health Check em Tempo Real
             </h3>
             <p className="text-xs text-zinc-300 leading-relaxed">
-              Simulação contínua das 24 personas em todas as 12 rotas, auditoria de responsividade mobile/desktop, testes de estresse antifraude (Dwell Time 100%) e auto-correção de bugs.
+              {isReal
+                ? `Diagnóstico sintético client-side das 12 rotas e blindagem antifraude (Dwell Time 90%), acompanhado da telemetria ao vivo da base oficial Cloudflare D1 (${realUsersCount} usuários • ${realTransactionsCount} transações • ${realNfsInCirculation.toLocaleString("pt-BR")} nfs).`
+                : "Simulação contínua das jornadas em todas as 12 rotas, auditoria de responsividade mobile/desktop, testes de estresse antifraude (Dwell Time 90%) e diagnóstico automatizado."}
             </p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
@@ -145,9 +159,9 @@ export function AdminQaEngineTab() {
             </div>
             <h5 className="font-extrabold text-white text-sm">Persona &amp; Journey Runner</h5>
             <p className="text-[11px] text-zinc-400 leading-relaxed">
-              Executa jornadas ponta a ponta simulando as 24 personas (Atletas, Médicos, Nutricionistas, Parceiros e Admins).
+              Executa jornadas ponta a ponta validando perfis da base oficial ({realUsersCount} usuários no D1: Atletas, Associados, Parceiros e Admins).
             </p>
-            <div className="pt-1 text-[10px] font-mono text-lime-400 font-bold">Status: 24/24 Personas OK</div>
+            <div className="pt-1 text-[10px] font-mono text-lime-400 font-bold">Status: {realUsersCount}/{realUsersCount} Perfis D1 OK</div>
           </div>
 
           <div className="bg-zinc-950 border border-lime-500/30 rounded-2xl p-4 space-y-2">

@@ -28,7 +28,7 @@ import { toast } from "sonner";
 import { wallet } from "@/lib/wallet-store";
 import { operationalParamsStore, useOperationalParams } from "@/lib/operational-params-store";
 import { useColdTier, coldTierStore } from "@/lib/cold-tier-store";
-import { sharedSandboxStore, SandboxInteraction, classifyTransactionCategory, isValidPaidOrder, isRedemptionTransaction, SandboxUser, SandboxOrder } from "@/lib/shared-sandbox-store";
+import { sharedSandboxStore, SandboxInteraction, classifyTransactionCategory, isValidPaidOrder, isRedemptionTransaction, isInternalSystemAccount, SandboxUser, SandboxOrder } from "@/lib/shared-sandbox-store";
 import { qaEngine, QaTestRunResult } from "@/lib/qa-autonomous-engine";
 import netfitsLogo from "@/assets/netfits-logo.png";
 import { AdminAuthGuard } from "@/components/admin/AdminAuthGuard";
@@ -490,10 +490,25 @@ function AdminDashboardPage() {
     const val = Number(o.amountBrl ?? o.summary?.finalPrice ?? o.summary?.total ?? (o.pointsPaid ? o.pointsPaid * 0.01 : 0));
     return acc + (isNaN(val) ? 0 : val);
   }, 0);
-  const realAssociadosList = sandboxUsersList.filter((u) => u.type === "associado");
+  const realAssociadosList = sandboxUsersList.filter(
+    (u) => (u.type === "associado" || u.userCategory === "associado") && !isInternalSystemAccount(u)
+  );
   const realAssociadosCount = realAssociadosList.length;
-  const realClubSubscribersCount = sandboxUsersList.filter((u: SandboxUser) => u.plan === "club" || Boolean((u as SandboxUser & { isClubSubscriber?: boolean }).isClubSubscriber)).length;
+  const realClubSubscribersCount = sandboxUsersList.filter(
+    (u: SandboxUser) =>
+      !isInternalSystemAccount(u) &&
+      (u.clubStatus === "active" ||
+        u.isClubMember === true ||
+        u.plan === "club" ||
+        Boolean((u as SandboxUser & { isClubSubscriber?: boolean }).isClubSubscriber))
+  ).length;
   const realTransactions = sharedSandboxStore.getTransactions();
+  const realReadReceipts = sharedSandboxStore.getReadReceipts();
+  const realPendingWorkouts = sharedSandboxStore.getPendingWorkouts();
+  const realWearableTelemetry = sharedSandboxStore.getWearableTelemetry();
+  const realConnectedWearablesCount = sandboxUsersList.filter(
+    (u) => !isInternalSystemAccount(u) && Boolean(u.wearable || u.garminUserId)
+  ).length;
   const realRedemptionTxs = realTransactions.filter(isRedemptionTransaction);
   const realTotalPointsRedeemed = realRedemptionTxs.length > 0
     ? realRedemptionTxs.reduce((acc, t) => acc + Math.abs(t.amount || 0), 0)
@@ -502,6 +517,17 @@ function AdminDashboardPage() {
   const realWorkoutTransactions = realTransactions.filter((t) => classifyTransactionCategory(t) === "workout");
   const realWorkoutCount = realWorkoutTransactions.length;
   const realWorkoutPoints = realWorkoutTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+  const realAssociadoGmvBrl = realValidOrders
+    .filter((o: SandboxOrder) => {
+      const buyer = sandboxUsersList.find((u) => u.id === o.userId);
+      return realAssociadosList.some(
+        (a) => a.referralCode && (buyer?.referredBy === a.referralCode || o.referralCode === a.referralCode)
+      );
+    })
+    .reduce((acc, o: SandboxOrder) => {
+      const val = Number(o.amountBrl ?? o.summary?.finalPrice ?? o.summary?.total ?? 0);
+      return acc + (isNaN(val) ? 0 : val);
+    }, 0);
   const declaredLoyaltyUsers = sandboxUsersList.filter(u => u.loyaltyPrograms && u.loyaltyPrograms.length > 0);
   const declaredLoyaltyCount = declaredLoyaltyUsers.length;
   const declaredProgramsBreakdown = {
@@ -523,11 +549,11 @@ function AdminDashboardPage() {
   const realFeedReadsTxs = useMemo(() => {
     return realFeedTransactions.filter((t) => /leitura|artigo/i.test(t.description || ""));
   }, [realFeedTransactions]);
-  const realFeedReadsCount = realFeedReadsTxs.length;
+  const realFeedReadsCount = Math.max(realReadReceipts.length, realFeedReadsTxs.length);
   const realFeedReadsNfs = realFeedReadsTxs.reduce((acc, t) => acc + (t.amount || 0), 0);
 
   const realFeedQuizzesTxs = useMemo(() => {
-    return realFeedTransactions.filter((t) => /desafio|quiz/i.test(t.description || ""));
+    return realFeedTransactions.filter((t) => t.category === "quiz" || /desafio|quiz/i.test(t.description || ""));
   }, [realFeedTransactions]);
   const realFeedQuizzesCount = realFeedQuizzesTxs.length;
   const realFeedQuizzesNfs = realFeedQuizzesTxs.reduce((acc, t) => acc + (t.amount || 0), 0);
@@ -764,7 +790,7 @@ function AdminDashboardPage() {
               <span className="size-2 rounded-full bg-lime-400 animate-pulse"></span>
             </div>
             <p className="text-[11px] text-zinc-400 leading-snug">
-              Base de 24 personas e cadastros mobile sincronizados via <code className="text-purple-300 font-mono">/api/users-sync</code>.
+              Base oficial de <strong className="text-white">{realUsersCount}</strong> usuários e <strong className="text-white">{realTransactions.length}</strong> transações sincronizadas via Cloudflare D1 (<code className="text-purple-300 font-mono">/api/users-sync</code>).
             </p>
           </div>
         </aside>
@@ -813,7 +839,14 @@ function AdminDashboardPage() {
 
 
         {/* Tab: Squad QA Autônomo & Health Check */}
-        {activeTab === "qa" && <AdminQaEngineTab />}
+        {activeTab === "qa" && (
+          <AdminQaEngineTab
+            isReal={isReal}
+            realUsersCount={realUsersCount}
+            realTransactionsCount={realTransactions.length}
+            realNfsInCirculation={realNfsInCirculation}
+          />
+        )}
 
 
         {/* Tab 1: Visão Geral (Modularizado) */}
@@ -861,6 +894,7 @@ function AdminDashboardPage() {
             realFeedSocialNfs={realFeedSocialNfs}
             realFeedEngagedUsers={realFeedEngagedUsers}
             realFeedTransactions={realFeedTransactions}
+            realReadReceiptsCount={realReadReceipts.length}
           />
         )}
 
@@ -911,6 +945,9 @@ function AdminDashboardPage() {
             isReal={isReal}
             realWorkoutCount={realWorkoutCount}
             realWorkoutPoints={realWorkoutPoints}
+            realPendingWorkouts={realPendingWorkouts}
+            realConnectedWearablesCount={realConnectedWearablesCount}
+            realWearableTelemetry={realWearableTelemetry}
             realUsersCount={realUsersCount}
             pf={pf}
             shortLabel={currentPeriodObj.shortLabel}
@@ -954,6 +991,8 @@ function AdminDashboardPage() {
             realUsersCount={realUsersCount}
             realActiveUsersCount={realActiveUsersCount}
             realOrders={realOrders}
+            realTransactionsCount={realTransactions.length}
+            realAssociadoGmvBrl={realAssociadoGmvBrl}
             realNfsInCirculation={realNfsInCirculation}
             realTotalPointsRedeemed={realTotalPointsRedeemed}
             realGmvBrl={realGmvBrl}

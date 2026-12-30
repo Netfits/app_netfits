@@ -324,13 +324,17 @@ export function AdminOverviewTab({
     return realTransactions.slice().sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
   }, [realTransactions]);
 
+  const realLastAccessHours = useMemo(() => {
+    if (!latestTx) return 0;
+    return Number(Math.max(0, (Date.now() - new Date(latestTx.timestamp).getTime()) / (1000 * 60 * 60)).toFixed(1));
+  }, [latestTx]);
+
   const realLastAccessStr = useMemo(() => {
     if (!latestTx) return "Sem acessos";
-    const diffHours = Math.max(0, (Date.now() - new Date(latestTx.timestamp).getTime()) / (1000 * 60 * 60));
-    if (diffHours < 1) return `${Math.max(1, Math.round(diffHours * 60))} min`;
-    if (diffHours < 24) return `${diffHours.toFixed(1)} horas`;
-    return `${Math.round(diffHours / 24)} dias`;
-  }, [latestTx]);
+    if (realLastAccessHours < 1) return `${Math.max(1, Math.round(realLastAccessHours * 60))} min`;
+    if (realLastAccessHours < 24) return `${realLastAccessHours.toFixed(1)} horas`;
+    return `${Math.round(realLastAccessHours / 24)} dias`;
+  }, [latestTx, realLastAccessHours]);
 
   const realTakeRateRev = realGmvBrl * ((operationalParams.netfitsTakeRatePctFromGmv ?? 6.0) / 100);
   const realClubRev = realClubSubscribersCount * (operationalParams.netfitsClubMonthlyFeeBrl ?? 19.90);
@@ -454,17 +458,17 @@ export function AdminOverviewTab({
     kr51: {
       code: "KR 5.1",
       val: isReal ? (realUsersCount > 0 ? "Em Coleta (PWA)" : "N/A") : "16,4 min",
-      barPct: isReal ? 100 : 100,
-      badge: isReal ? "Telemetria PWA 🚀" : "Superado 🚀",
+      barPct: isReal ? 0 : 100,
+      badge: isReal ? "Telemetria PWA ⏳" : "Superado 🚀",
       meta: "Meta: > 12.0 min",
       targetNum: 12.0,
-      currentNum: isReal ? (realUsersCount > 0 ? 14.16 : 0) : 16.4,
+      currentNum: isReal ? 0 : 16.4,
     },
     kr52: {
       code: "KR 5.2",
-      val: isReal ? (realUsersCount > 0 ? "0,0%" : "N/A") : "9,8%",
-      barPct: isReal ? 100 : 100,
-      badge: isReal ? "Zero Churn 🚀" : "Excelente 🚀",
+      val: isReal ? (realUsersCount > 0 ? "Em Coleta (GA4)" : "N/A") : "9,8%",
+      barPct: isReal ? 0 : 100,
+      badge: isReal ? "Telemetria GA4 ⏳" : "Excelente 🚀",
       meta: "Meta: < 15.0%",
       targetNum: 15.0,
       currentNum: isReal ? 0 : 9.8,
@@ -472,11 +476,11 @@ export function AdminOverviewTab({
     kr53: {
       code: "KR 5.3",
       val: isReal ? realLastAccessStr : "8,4 horas",
-      barPct: isReal ? 100 : 100,
+      barPct: isReal ? (realLastAccessHours <= 18 ? 100 : 40) : 100,
       badge: isReal ? "Auditado ✅" : "Alta Recorrência 🚀",
       meta: "Meta: < 18.0h",
       targetNum: 18.0,
-      currentNum: isReal ? 4.2 : 8.4,
+      currentNum: isReal ? realLastAccessHours : 8.4,
     },
     kr54: {
       code: "KR 5.4",
@@ -489,12 +493,12 @@ export function AdminOverviewTab({
     },
     kr55: {
       code: "KR 5.5",
-      val: isReal ? (realOrders.length > 0 && realUsersCount > 0 ? `${realOrdersConvPct.toFixed(2)}%` : "0,0%") : "6,18%",
-      barPct: isReal ? (realOrders.length > 0 ? Math.min(100, (realOrdersConvPct / 5.0) * 100) : 0) : 100,
-      badge: isReal ? (realOrders.length > 0 ? "Convertendo 🛒" : "Aguardando Compras") : "Superado 🚀",
+      val: isReal ? (realValidOrders.length > 0 && realUsersCount > 0 ? `${realOrdersConvPct.toFixed(2)}%` : "0,0%") : "6,18%",
+      barPct: isReal ? (realValidOrders.length > 0 ? Math.min(100, (realOrdersConvPct / 5.0) * 100) : 0) : 100,
+      badge: isReal ? (realValidOrders.length > 0 ? "Convertendo 🛒" : "Aguardando Compras") : "Superado 🚀",
       meta: "Meta: > 5.0%",
       targetNum: 5.0,
-      currentNum: isReal ? (realOrders.length > 0 ? realOrdersConvPct : 0) : 6.18,
+      currentNum: isReal ? (realValidOrders.length > 0 ? realOrdersConvPct : 0) : 6.18,
     },
   };
 
@@ -557,12 +561,12 @@ export function AdminOverviewTab({
                     ? `R$ ${realGmvBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
                     : `R$ ${(184900 * pf).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
                 }
-                change={adminDataSource === "real" ? `${realOrders.length} pedidos` : "+22.5%"}
+                change={adminDataSource === "real" ? `${realValidOrders.length} pedidos válidos` : "+22.5%"}
                 positive={true}
                 icon={ShoppingBag}
                 subtext={
                   adminDataSource === "real"
-                    ? `${realOrders.length} compras concluídas no Shop`
+                    ? `${realValidOrders.length} compras concluídas no Shop`
                     : "Resgates via nfs: 42%"
                 }
                 periodBadge={adminDataSource === "real" ? "Banco Oficial" : currentPeriodObj.shortLabel}
@@ -641,8 +645,10 @@ export function AdminOverviewTab({
               const actualExpiredPoints = 0; // Pontos efetivamente expirados por decurso de prazo
               const breakageRealizadoBrl = actualExpiredPoints * costPerPoint;
               const projectedBreakageBrl = Math.round(totalPointsLedger * (breakagePct / 100)) * costPerPoint;
-              const coverageRatio = 1.42;
-              const reserveCashBrl = totalProvisionBrl * coverageRatio;
+              const coverageRatio = isReal
+                ? (totalProvisionBrl > 0 ? Number((realGrossRevenue / totalProvisionBrl).toFixed(2)) : 0)
+                : 1.42;
+              const reserveCashBrl = isReal ? totalProvisionBrl : totalProvisionBrl * coverageRatio;
 
               return (
                 <div className="bg-gradient-to-r from-zinc-950 via-zinc-900 to-purple-950/40 border border-purple-500/40 rounded-3xl p-6 shadow-2xl space-y-6">
@@ -743,15 +749,17 @@ export function AdminOverviewTab({
                         <ShieldCheck className="size-4 text-cyan-400" />
                       </div>
                       <div className="flex items-baseline gap-2">
-                        <p className="text-2xl font-black text-cyan-400 font-mono">{coverageRatio}x</p>
-                        <span className="text-[10px] text-zinc-400 font-bold">Grau de Solvência A+</span>
+                        <p className="text-2xl font-black text-cyan-400 font-mono">{coverageRatio.toFixed(2)}x</p>
+                        <span className="text-[10px] text-zinc-400 font-bold">
+                          {isReal ? "Receita / Passivo Real" : "Grau de Solvência A+"}
+                        </span>
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-zinc-400 border-t border-zinc-800/80 pt-2">
-                        <span>Reserva de Liquidez:</span>
+                        <span>{isReal ? "Provisão Necessária (1:1):" : "Reserva de Liquidez:"}</span>
                         <span className="font-bold text-white font-mono">R$ {reserveCashBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                       </div>
                       <span className="inline-block text-[9px] font-bold text-cyan-300 bg-cyan-950/60 border border-cyan-500/30 px-2 py-0.5 rounded">
-                        Reserva Segregada para Resgates
+                        {isReal ? "Baseado na Receita Bruta vs Passivo D1" : "Reserva Segregada para Resgates"}
                       </span>
                     </div>
                   </div>

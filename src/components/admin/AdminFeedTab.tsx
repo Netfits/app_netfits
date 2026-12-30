@@ -26,7 +26,7 @@ export const PROPRIETARY_FEED_POSTS: ProprietaryFeedPostDef[] = [
     id: "post_fibios_franco",
     title: "Dr. Franco Merici: Força, Hipertrofia & Longevidade Saudável",
     partner: "Fibios Medicina & Saúde",
-    specialist: "Dr. Franco Merici — Médico (CRM) sócio fundador da Fibios",
+    specialist: "Dr. Franco Merici — Médico (CRM-SP 212567) sócio fundador da Fibios",
     format: "Artigo Científico + Desafio Diário (Quiz 24h)",
     category: "Incentivo Mídia Netfits",
     theme: "Fisiologia do Exercício & Longevidade",
@@ -41,10 +41,10 @@ export const PROPRIETARY_FEED_POSTS: ProprietaryFeedPostDef[] = [
     id: "post_fibios_isabella_artigo",
     title: "Dra. Isabella Formigari: Biomarcadores, Ritmo Circadiano & Sono",
     partner: "Fibios Medicina & Saúde",
-    specialist: "Dra. Isabella Formigari — Médica (CRM) sócia fundadora da Fibios",
+    specialist: "Dra. Isabella Formigari — Médica (CRM-SP 282951) sócia fundadora da Fibios",
     format: "Artigo Científico Permanente",
     category: "Incentivo Mídia Netfits",
-    theme: "Nutrologia, Cronobiologia & Sono Reparador",
+    theme: "Cronobiologia & Sono Reparador",
     rewardRule: "5 nfs resposta correta do quiz (leitura 0 nfs)",
     statusBadge: "🟢 Ativo no Feed (Permanente)",
     queryRegex: /isabella|sono|biomarcador/i,
@@ -56,7 +56,7 @@ export const PROPRIETARY_FEED_POSTS: ProprietaryFeedPostDef[] = [
     id: "post_fibios_isabella_video",
     title: "Dra. Isabella Formigari: Protocolos de Longevidade & Consulta Médica",
     partner: "Fibios Medicina & Saúde",
-    specialist: "Dra. Isabella Formigari — Médica (CRM) sócia fundadora da Fibios",
+    specialist: "Dra. Isabella Formigari — Médica (CRM-SP 282951) sócia fundadora da Fibios",
     format: "Vídeo Educativo (4:12) + Agendamento Clínico",
     category: "Incentivo Mídia Netfits",
     theme: "Medicina Preventiva & Recovery",
@@ -114,8 +114,8 @@ export const TOP_FEED_CONTENTS = [
   {
     id: "post_02",
     title: "Dra. Isabella Formigari: Biomarcadores, Ritmo Circadiano e Sono",
-    author: "Dra. Isabella Formigari (Fibios)",
-    category: "Nutrologia e Sono",
+    author: "Dra. Isabella Formigari — Médica (CRM-SP 282951) sócia fundadora da Fibios",
+    category: "Cronobiologia e Sono",
     viewsCount: 22100,
     clicksCount: 3450,
     sharesCount: 2980,
@@ -172,6 +172,7 @@ interface AdminFeedTabProps {
   realFeedSocialNfs: number;
   realFeedEngagedUsers: number;
   realFeedTransactions: any[];
+  realReadReceiptsCount?: number;
   itemsPerPage?: number;
 }
 
@@ -190,27 +191,63 @@ export function AdminFeedTab({
   realFeedSocialNfs,
   realFeedEngagedUsers,
   realFeedTransactions,
+  realReadReceiptsCount = 0,
   itemsPerPage = 10,
 }: AdminFeedTabProps) {
   const [feedCategoryTab, setFeedCategoryTab] = useState<"all" | "proprietary" | "sponsored" | "audit">("all");
   const [feedPage, setFeedPage] = useState<number>(1);
 
+  // Agrupamento dinâmico 100% reconciliado com o D1 de todos os conteúdos que geraram transações no Feed
+  const realGroupedPosts = useMemo(() => {
+    const map = new Map<string, { title: string; isSponsored: boolean; actions: number; nfs: number; author: string }>();
+    for (const tx of realFeedTransactions || []) {
+      const rawDesc = String(tx.description || "Interação no Feed").trim();
+      const cleanTitle = rawDesc
+        .replace(/^(Desafio Quiz Concluído:\s*|Quiz Diário:\s*|Quiz Patrocinado:\s*|Leitura Validada:\s*|Leitura Completa de Artigo:\s*|Leitura:\s*|Compartilhamento pós-visualização:\s*|Curtida no conteúdo:\s*|Visualização completa:\s*|Visualização de Vídeo.*?:\s*)/i, "")
+        .trim() || rawDesc;
+      const isSponsored = /patrocinad|mizuno/i.test(rawDesc);
+      const author = /franco/i.test(rawDesc)
+        ? "Dr. Franco Merici — Médico (CRM-SP 212567) sócio fundador da Fibios"
+        : /isabella/i.test(rawDesc)
+        ? "Dra. Isabella Formigari — Médica (CRM-SP 282951) sócia fundadora da Fibios"
+        : /fibios/i.test(rawDesc)
+        ? "Fibios Longevidade"
+        : isSponsored
+        ? "Parceiro Patrocinado (Piloto)"
+        : "Time Netfits Oficial";
+      const cur = map.get(cleanTitle) || { title: cleanTitle, isSponsored, actions: 0, nfs: 0, author };
+      cur.actions += 1;
+      cur.nfs += Number(tx.amount || 0);
+      map.set(cleanTitle, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.nfs - a.nfs);
+  }, [realFeedTransactions]);
+
+  const realSponsoredPosts = useMemo(
+    () => realGroupedPosts.filter((p) => p.isSponsored),
+    [realGroupedPosts]
+  );
+  const realProprietaryPosts = useMemo(
+    () => realGroupedPosts.filter((p) => !p.isSponsored),
+    [realGroupedPosts]
+  );
+
   const feedMetrics = useMemo(() => {
     return isReal
       ? {
-          totalAds: 0,
-          totalAdvertisers: 0,
-          adsPerAdvertiser: 0,
+          totalAds: realSponsoredPosts.length,
+          totalAdvertisers: realSponsoredPosts.length,
+          adsPerAdvertiser: realSponsoredPosts.length > 0 ? 1 : 0,
           totalAdRevenueBrl: 0,
           revenuePerAdBrl: 0,
           totalClicks: 0,
           clicksPerPost: 0,
           viewsPerPost: 0,
-          proprietaryPostsCount: PROPRIETARY_FEED_POSTS.length,
+          proprietaryPostsCount: realProprietaryPosts.length || PROPRIETARY_FEED_POSTS.length,
           totalFeedNfsIssued: realFeedNfsIssued,
           totalFeedExpenseBrl: realFeedExpenseBrl,
           nfsIssuedForReads: realFeedReadsNfs,
-          readsCount: realFeedReadsCount,
+          readsCount: Math.max(realFeedReadsCount, realReadReceiptsCount),
           nfsIssuedForQuizzes: realFeedQuizzesNfs,
           quizzesCount: realFeedQuizzesCount,
           nfsIssuedForShares: realFeedSharesNfs,
@@ -243,8 +280,9 @@ export function AdminFeedTab({
         };
   }, [
     isReal, pf, realFeedNfsIssued, realFeedExpenseBrl, realFeedReadsNfs,
-    realFeedReadsCount, realFeedQuizzesNfs, realFeedQuizzesCount,
-    realFeedSharesNfs, realFeedSharesCount, realFeedSocialNfs, realFeedEngagedUsers
+    realFeedReadsCount, realReadReceiptsCount, realFeedQuizzesNfs, realFeedQuizzesCount,
+    realFeedSharesNfs, realFeedSharesCount, realFeedSocialNfs, realFeedEngagedUsers,
+    realSponsoredPosts.length, realProprietaryPosts.length
   ]);
 
   return (
@@ -483,7 +521,7 @@ export function AdminFeedTab({
               </p>
             </div>
             <span className="text-xs text-purple-300 font-bold bg-purple-500/10 px-3 py-1 rounded-xl border border-purple-500/20">
-              5 Conteúdos Ativos • {feedMetrics.totalFeedNfsIssued.toLocaleString("pt-BR")} NFS Emitidos
+              {isReal ? `${realGroupedPosts.length} Conteúdos Auditados no D1` : `${PROPRIETARY_FEED_POSTS.length} Conteúdos Ativos`} • {feedMetrics.totalFeedNfsIssued.toLocaleString("pt-BR")} NFS Emitidos
             </span>
           </div>
 
@@ -501,49 +539,83 @@ export function AdminFeedTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800 font-medium">
-                {PROPRIETARY_FEED_POSTS.map((post) => {
-                  const matchingTxs = realFeedTransactions.filter((t) => post.queryRegex.test(t.description || ""));
-                  const realCount = matchingTxs.length;
-                  const realNfs = matchingTxs.reduce((sum, t) => sum + (t.amount || 0), 0);
-                  const realExpenseBrl = realNfs * 0.01;
+                {isReal
+                  ? realGroupedPosts.map((post, idx) => (
+                      <tr key={`real-post-${idx}`} className="hover:bg-zinc-800/40 transition">
+                        <td className="py-3.5 px-4 max-w-[260px]">
+                          <p className="font-bold text-white text-xs leading-snug">{post.title}</p>
+                          <span className={`inline-block mt-1 text-[9px] font-bold px-2 py-0.5 rounded-full border ${
+                            post.isSponsored
+                              ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                              : "bg-purple-500/20 text-purple-300 border-purple-500/30"
+                          }`}>
+                            {post.isSponsored ? "Quiz Patrocinado (Piloto)" : "Incentivo Mídia Netfits"}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="font-bold text-zinc-200">{post.isSponsored ? "Parceiro Piloto" : "Netfits / Fibios"}</p>
+                          <p className="text-[10px] text-zinc-400">{post.author}</p>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="text-zinc-300 text-xs">{post.isSponsored ? "Quiz Patrocinado" : "Conteúdo / Quiz Educativo"}</p>
+                          <p className="text-[10px] text-lime-400 font-mono mt-0.5">
+                            {post.isSponsored ? "10 nfs por acerto" : "5 nfs quiz • 1 nf share • 0 nfs leitura"}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-lime-400/10 text-lime-400 border border-lime-400/20 whitespace-nowrap">
+                            🟢 Auditado no D1
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-white">
+                          {post.actions} {post.actions === 1 ? "ação" : "ações"}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-purple-300">
+                          +{post.nfs.toLocaleString("pt-BR")} nfs
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-lime-400">
+                          R$ {(post.nfs * 0.01).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))
+                  : PROPRIETARY_FEED_POSTS.map((post) => {
+                      const displayCount = Math.round(post.simulatedClicks * pf);
+                      const displayNfs = Math.round(post.simulatedNfs * pf);
+                      const displayExpenseBrl = Math.round(post.simulatedNfs * pf * 0.01);
 
-                  const displayCount = isReal ? realCount : Math.round(post.simulatedClicks * pf);
-                  const displayNfs = isReal ? realNfs : Math.round(post.simulatedNfs * pf);
-                  const displayExpenseBrl = isReal ? realExpenseBrl : Math.round(post.simulatedNfs * pf * 0.01);
-
-                  return (
-                    <tr key={post.id} className="hover:bg-zinc-800/40 transition">
-                      <td className="py-3.5 px-4 max-w-[260px]">
-                        <p className="font-bold text-white text-xs leading-snug">{post.title}</p>
-                        <span className="inline-block mt-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                          {post.category}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="font-bold text-zinc-200">{post.partner}</p>
-                        <p className="text-[10px] text-zinc-400">{post.specialist}</p>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="text-zinc-300 text-xs">{post.format}</p>
-                        <p className="text-[10px] text-lime-400 font-mono mt-0.5">{post.rewardRule}</p>
-                      </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-lime-400/10 text-lime-400 border border-lime-400/20 whitespace-nowrap">
-                          {post.statusBadge}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-white">
-                        {displayCount} {isReal ? "ações" : "est."}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-purple-300">
-                        +{displayNfs.toLocaleString("pt-BR")} nfs
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-lime-400">
-                        R$ {displayExpenseBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                      </td>
-                    </tr>
-                  );
-                })}
+                      return (
+                        <tr key={post.id} className="hover:bg-zinc-800/40 transition">
+                          <td className="py-3.5 px-4 max-w-[260px]">
+                            <p className="font-bold text-white text-xs leading-snug">{post.title}</p>
+                            <span className="inline-block mt-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                              {post.category}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <p className="font-bold text-zinc-200">{post.partner}</p>
+                            <p className="text-[10px] text-zinc-400">{post.specialist}</p>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <p className="text-zinc-300 text-xs">{post.format}</p>
+                            <p className="text-[10px] text-lime-400 font-mono mt-0.5">{post.rewardRule}</p>
+                          </td>
+                          <td className="py-3.5 px-4 text-center">
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-lime-400/10 text-lime-400 border border-lime-400/20 whitespace-nowrap">
+                              {post.statusBadge}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-white">
+                            {displayCount} est.
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-purple-300">
+                            +{displayNfs.toLocaleString("pt-BR")} nfs
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-lime-400">
+                            R$ {displayExpenseBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                          </td>
+                        </tr>
+                      );
+                    })}
               </tbody>
             </table>
           </div>

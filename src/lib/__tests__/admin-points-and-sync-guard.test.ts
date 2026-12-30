@@ -4,6 +4,8 @@ import {
   isRedemptionTransaction,
   isReversalTransaction,
   classifyTransactionCategory,
+  isInternalSystemAccount,
+  normalizeUserRole,
 } from "../shared-sandbox-store.ts";
 import { handleSyncRoutes } from "../../server/sync-handlers.ts";
 import { serverState } from "../../server/server-state.ts";
@@ -62,6 +64,47 @@ describe("Admin Points Reconciliation & Sync Balance Sovereignty Guard", () => {
     expect(byCat.other || 0).toBe(0);
     expect(byCat.shop).toBe(773);
     expect(Object.values(byCat).reduce((a, b) => a + b, 0)).toBe(totalNetIssued);
+  });
+
+  it("2b. Quizzes com palavras 'Shop', 'Comprar' ou 'Selos' no título são classificados em 'feed' (nunca 'shop' ou 'badge')", () => {
+    expect(
+      classifyTransactionCategory({
+        id: "tx-feed-1794649604904-64",
+        category: "feed",
+        description: "Desafio Quiz Concluído: Quiz Diário: Como Comprar no Shop Gera Pontos: 4 netfits por R$ 1 no Extrato (Time Netfits)",
+        amount: 5,
+      })
+    ).toBe("feed");
+
+    expect(
+      classifyTransactionCategory({
+        id: "tx-quiz-user-1793578988883-quiz-cal-dia-11-habitos",
+        category: "badge",
+        description: "Desafio Quiz Concluído: Quiz Diário: Acompanhe sua Evolução: Rituais Diários, Sequências e Selos (Time Netfits)",
+        amount: 5,
+      })
+    ).toBe("feed");
+
+    // Selo oficial real continua em 'badge'
+    expect(
+      classifyTransactionCategory({
+        id: "tx-badge-usr_carlos_formigari-primeira_compra",
+        category: "badge",
+        description: "🏆 Selo Conquistado: Primeiro Cashback",
+        amount: 40,
+      })
+    ).toBe("badge");
+  });
+
+  it("2c. Identifica contas internas/arquivadas e normaliza papéis de usuários com type indefinido no D1", () => {
+    expect(isInternalSystemAccount({ id: "usr_apple_review", fullName: "Conta Arquivada" })).toBe(true);
+    expect(isInternalSystemAccount({ id: "usr_demo_netfits", email: "demo@netfits.com.br" })).toBe(true);
+    expect(isInternalSystemAccount({ id: "usr_andre", email: "aacgallo@hotmail.com", fullName: "André Gallo" })).toBe(false);
+
+    expect(normalizeUserRole({ type: undefined, userCategory: "atleta" })).toBe("athlete");
+    expect(normalizeUserRole({ type: "admin", userCategory: "atleta" })).toBe("admin");
+    expect(normalizeUserRole({ type: undefined, userCategory: "associado" })).toBe("associado");
+    expect(normalizeUserRole({ type: undefined, userCategory: "parceiro" })).toBe("partner");
   });
 
   describe("3. POST /api/users-sync Balance Sovereignty Guard (LL-018)", () => {

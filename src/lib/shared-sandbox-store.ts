@@ -16,6 +16,7 @@ export interface SandboxUser {
   type: "athlete" | "associado" | "partner" | "admin";
   userCategory?: "atleta" | "associado" | "especialista" | "parceiro";
   isClubMember?: boolean;
+  clubStatus?: string;
   nfsBalance: number;
   referralCode: string;
   referredBy?: string;
@@ -93,13 +94,22 @@ export function classifyTransactionCategory(t: {
   const cat = (t.category || "").toLowerCase();
   const type = (t.type || "").toLowerCase();
 
+  // 0. Quizzes explícitos têm precedência absoluta sobre menções no título
+  // (ex.: "Quiz Diário: Como Comprar no Shop Gera Pontos" ou "...Rituais Diários, Sequências e Selos")
+  const isExplicitQuiz =
+    cat === "quiz" ||
+    type === "quiz" ||
+    id.startsWith("tx-quiz-") ||
+    /desafio quiz|quiz di[áa]rio|quiz patrocinado/i.test(desc);
+  if (isExplicitQuiz) return "feed";
+
   // 1. Selos & Badges Oficiais (Prioridade sobre menções contextuais como 'cashback' em 'Primeiro Cashback')
   const isBadge =
     id.startsWith("tx-badge-") ||
     id.includes("badge") ||
     cat === "badge" ||
     type === "badge" ||
-    /selo|conquista|badge/i.test(desc);
+    /selo conquistado|conquista|badge/i.test(desc);
   if (isBadge) return "badge";
 
   // 2. Indicação de Amigos (MGM — Exclusivamente no Cadastro Inicial de Novo Membro)
@@ -128,8 +138,8 @@ export function classifyTransactionCategory(t: {
 
   // 5. Engajamento no Feed & Conteúdo Mídia (Leituras, Vídeos, Desafios, Quizzes, Curtidas, Shares, Cliques)
   const isFeed =
-    ["feed", "view", "like", "share", "click", "post"].includes(cat) ||
-    ["feed", "view", "like", "share", "click", "post"].includes(type) ||
+    ["feed", "quiz", "read", "video", "view", "like", "share", "click", "post"].includes(cat) ||
+    ["feed", "quiz", "read", "video", "view", "like", "share", "click", "post"].includes(type) ||
     id.includes("feed") ||
     /leitura|artigo|desafio|quiz|vídeo|video|curtida|like|click|clique|visualização|visualizacao|compartilhamento|feed|fibios|franco|isabella/i.test(desc);
   if (isFeed) return "feed";
@@ -221,6 +231,67 @@ export function isReversalTransaction(t: {
 }): boolean {
   if (!t || (t.amount || 0) >= 0) return false;
   return !isRedemptionTransaction(t);
+}
+
+/**
+ * Identifica contas internas/arquivadas de revisão de loja ou demonstração.
+ * Mantém-se na contagem total de usuários cadastrados, mas exclui de métricas comerciais
+ * (assinantes pagantes do Clube e Associados comerciais).
+ */
+export function isInternalSystemAccount(u: {
+  id?: string;
+  email?: string;
+  fullName?: string;
+}): boolean {
+  if (!u) return false;
+  const id = (u.id || "").toLowerCase();
+  const email = (u.email || "").toLowerCase();
+  const name = (u.fullName || "").toLowerCase();
+  return (
+    id === "usr_demo_netfits" ||
+    email.endsWith("@netfits.internal") ||
+    email === "demo@netfits.com.br" ||
+    name.includes("conta arquivada")
+  );
+}
+
+/**
+ * Normaliza o papel operacional do usuário para filtros do painel Admin,
+ * garantindo que usuários com type indefinido no D1 sejam classificados via userCategory.
+ */
+export function normalizeUserRole(u: {
+  type?: string;
+  userCategory?: string;
+}): "athlete" | "associado" | "partner" | "admin" {
+  const t = (u?.type || "").toLowerCase();
+  const c = (u?.userCategory || "").toLowerCase();
+  if (t === "admin") return "admin";
+  if (t === "associado" || c === "associado") return "associado";
+  if (t === "partner" || c === "parceiro") return "partner";
+  return "athlete";
+}
+
+export interface SandboxPendingWorkout {
+  id: string;
+  userId: string;
+  garminActivityId?: string;
+  sport: string;
+  durationMinutes: number;
+  calories?: number;
+  avgHr?: number | null;
+  maxHr?: number | null;
+  distanceMeters?: number | null;
+  device?: string;
+  hasSensors?: number | boolean;
+  status: string;
+  pointsToAward: number;
+  createdAt: string;
+  claimedAt?: string | null;
+}
+
+export interface WearableTelemetrySummary {
+  garminEventsCount: number;
+  rookEventsCount: number;
 }
 
 export interface SandboxPartner {
@@ -674,11 +745,18 @@ class HomologationSandboxStore {
               /primeiro cashback/i.test(desc) ||
               (tx.amount === 40 && !desc.includes("#") && !/gtj|ahk|pfm|sop|doj|wqb|sxz/i.test(desc));
 
+            const isExplicitQuizTx =
+              tx.category === "quiz" ||
+              tx.id.startsWith("tx-quiz-") ||
+              /desafio quiz|quiz di[áa]rio|quiz patrocinado/i.test(desc);
+
             if (isPrimeiraCompra) {
               tx.id = `tx-badge-${tx.userId}-primeira_compra`;
               tx.description = "🏆 Selo Conquistado: Primeira Compra Pontuada";
               tx.category = "badge";
-            } else if (tx.id.startsWith("tx-badge-") || tx.id.includes("badge") || /selo|conquista/i.test(desc)) {
+            } else if (isExplicitQuizTx) {
+              tx.category = "quiz";
+            } else if (tx.id.startsWith("tx-badge-") || tx.id.includes("badge") || /selo conquistado|conquista/i.test(desc)) {
               tx.category = "badge";
             } else if (
               ["view", "click", "like", "share"].includes(tx.category) ||
@@ -809,6 +887,16 @@ class HomologationSandboxStore {
           }
           this.state.readReceipts = Array.from(rMap.values());
           this.saveToStorageLocally();
+        }
+
+        if (Array.isArray(json?.pendingWorkouts)) {
+          this.pendingWorkoutsCache = json.pendingWorkouts;
+        }
+        if (json?.wearableTelemetry) {
+          this.wearableTelemetryCache = {
+            garminEventsCount: Number(json.wearableTelemetry.garminEventsCount || 0),
+            rookEventsCount: Number(json.wearableTelemetry.rookEventsCount || 0),
+          };
         }
       }
       this.notify();
@@ -1292,8 +1380,22 @@ class HomologationSandboxStore {
     return this.state.tickets;
   }
 
+  private pendingWorkoutsCache: SandboxPendingWorkout[] = [];
+  private wearableTelemetryCache: WearableTelemetrySummary = {
+    garminEventsCount: 0,
+    rookEventsCount: 0,
+  };
+
   public getOrders() {
     return this.state.orders;
+  }
+
+  public getPendingWorkouts(): SandboxPendingWorkout[] {
+    return this.pendingWorkoutsCache;
+  }
+
+  public getWearableTelemetry(): WearableTelemetrySummary {
+    return this.wearableTelemetryCache;
   }
 
   public getInteractions() {

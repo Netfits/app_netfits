@@ -263,7 +263,8 @@ export function AdminMarketplaceTab({
         }
       ];
 
-      items.forEach((item: SandboxOrderItem) => {
+      const itemsCount = items.length || 1;
+      items.forEach((item: SandboxOrderItem, itemIdx: number) => {
         const rawSeller = item.sellerName || ord.sellerName || "";
         let cleanSeller = rawSeller;
         if (/netshoes/i.test(rawSeller)) cleanSeller = "Netshoes";
@@ -338,7 +339,13 @@ export function AdminMarketplaceTab({
         const skuData = skuMap.get(skuKey)!;
         skuData.unitsSold += Number(item.quantity || 1);
         skuData.totalGmv += itemVal;
-        skuData.pointsBurned += Number(ord.pointsPaid ?? 0);
+        const apportionedPoints =
+          itemsCount === 1
+            ? Number(ord.pointsPaid ?? 0)
+            : itemIdx === 0
+            ? Number(ord.pointsPaid ?? 0)
+            : 0;
+        skuData.pointsBurned += apportionedPoints;
         skuData.cashbackEarned += Math.round(itemVal * 4);
       });
     });
@@ -495,7 +502,7 @@ export function AdminMarketplaceTab({
                   }`}
                 >
                   <Zap className="size-3.5 text-amber-400" />
-                  <span>Conexão Rock (Sandbox)</span>
+                  <span>Conexão Rock Encantech</span>
                 </button>
               </div>
             </div>

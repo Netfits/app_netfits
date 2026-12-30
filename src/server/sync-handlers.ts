@@ -622,14 +622,18 @@ export async function handleSyncRoutes(
     let serverQuizCompletions: any[] = [];
     let serverUserBadges: any[] = [];
     let serverReadReceipts: any[] = [];
+    let serverPendingWorkouts: any[] = [];
+    let serverWearableTelemetry = { garminEventsCount: 0, rookEventsCount: 0 };
 
     if (d1Service.isAvailable()) {
       try {
         serverQuizCompletions = await d1Service.getQuizCompletions();
         serverUserBadges = await d1Service.getUserBadges();
         serverReadReceipts = await d1Service.getFeedReadReceipts();
+        serverPendingWorkouts = await d1Service.getAllPendingWorkouts(100);
+        serverWearableTelemetry = await d1Service.getWearableTelemetryCounts();
       } catch (err) {
-        console.warn("[GET users-sync] Erro ao carregar SSOT D1 (quizzes/badges):", err);
+        console.warn("[GET users-sync] Erro ao carregar SSOT D1 (quizzes/badges/wearables):", err);
       }
     }
 
@@ -661,6 +665,7 @@ export async function handleSyncRoutes(
       const scopedQuizzes = serverQuizCompletions.filter((q: any) => q?.userId === resolvedId);
       const scopedBadges = serverUserBadges.filter((b: any) => b?.userId === resolvedId);
       const scopedReceipts = serverReadReceipts.filter((r: any) => r?.userId === resolvedId);
+      const scopedWorkouts = serverPendingWorkouts.filter((w: any) => w?.userId === resolvedId);
 
       return new Response(
         JSON.stringify({
@@ -675,6 +680,7 @@ export async function handleSyncRoutes(
           quizCompletions: scopedQuizzes,
           userBadges: scopedBadges,
           readReceipts: scopedReceipts,
+          pendingWorkouts: scopedWorkouts,
           updatedAt: serverState.lastSyncTimestamp,
         }),
         { status: 200, headers: corsHeaders }
@@ -693,6 +699,8 @@ export async function handleSyncRoutes(
         quizCompletions: serverQuizCompletions,
         userBadges: serverUserBadges,
         readReceipts: serverReadReceipts,
+        pendingWorkouts: serverPendingWorkouts,
+        wearableTelemetry: serverWearableTelemetry,
         updatedAt: serverState.lastSyncTimestamp,
       }),
       { status: 200, headers: corsHeaders }

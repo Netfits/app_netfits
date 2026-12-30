@@ -329,6 +329,42 @@ export class D1Service {
   }
 
   /**
+   * Obtém todos os treinos sincronizados (Garmin/ROOK) no D1 para telemetria do painel Admin
+   */
+  public async getAllPendingWorkouts(limit = 100): Promise<any[]> {
+    if (!this.isAvailable()) return [];
+    try {
+      const safeLimit = Math.min(Math.max(Number(limit || 100), 1), 300);
+      const res = await this.db
+        .prepare("SELECT id, userId, garminActivityId, sport, durationMinutes, calories, avgHr, maxHr, distanceMeters, device, hasSensors, status, pointsToAward, createdAt, claimedAt FROM pending_workouts ORDER BY createdAt DESC LIMIT ?")
+        .bind(safeLimit)
+        .all();
+      return res?.results || [];
+    } catch (err) {
+      console.warn("[D1Service.getAllPendingWorkouts] Erro:", err);
+      return [];
+    }
+  }
+
+  /**
+   * Contagem de eventos reais de webhook de wearables (Garmin Developer Program + ROOK Connect SDK)
+   */
+  public async getWearableTelemetryCounts(): Promise<{ garminEventsCount: number; rookEventsCount: number }> {
+    if (!this.isAvailable()) return { garminEventsCount: 0, rookEventsCount: 0 };
+    let garminEventsCount = 0;
+    let rookEventsCount = 0;
+    try {
+      const gRes: any = await this.db.prepare("SELECT COUNT(*) AS cnt FROM garmin_webhook_events").first();
+      garminEventsCount = Number(gRes?.cnt || 0);
+    } catch {}
+    try {
+      const rRes: any = await this.db.prepare("SELECT COUNT(*) AS cnt FROM rook_webhook_events").first();
+      rookEventsCount = Number(rRes?.cnt || 0);
+    } catch {}
+    return { garminEventsCount, rookEventsCount };
+  }
+
+  /**
    * Valida e resgata o treino no Clube Netfits (Ritual Atômico: +20 nfs no Ledger e no Saldo)
    */
   public async claimPendingWorkout(params: {

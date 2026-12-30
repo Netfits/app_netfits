@@ -5,7 +5,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { KpiCard } from "./admin-ui";
-import { sharedSandboxStore, SandboxUser } from "@/lib/shared-sandbox-store";
+import {
+  sharedSandboxStore,
+  SandboxUser,
+  normalizeUserRole,
+  isInternalSystemAccount,
+} from "@/lib/shared-sandbox-store";
 
 interface AdminUsersTabProps {
   isReal: boolean;
@@ -60,6 +65,20 @@ export function AdminUsersTab({
     });
   }, []);
 
+  const realMauPct = realUsersCount > 0 ? ((realActiveUsersCount / realUsersCount) * 100).toFixed(1) : "0.0";
+  const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const recentActiveUserIds = new Set(
+    sharedSandboxStore
+      .getTransactions()
+      .filter((t) => {
+        const ts = new Date(t.timestamp).getTime();
+        return !isNaN(ts) && ts >= thirtyDaysAgoMs;
+      })
+      .map((t) => t.userId)
+  );
+  const recent30dActiveCount = recentActiveUserIds.size;
+  const recent30dPct = realUsersCount > 0 ? ((recent30dActiveCount / realUsersCount) * 100).toFixed(1) : "0.0";
+
   return (
     <div className="space-y-6">
       <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -87,12 +106,12 @@ export function AdminUsersTab({
           periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
         <KpiCard
-          title="Ativos Mensais (MAU)"
+          title="Ativos com Saldo (Base)"
           value={isReal ? realActiveUsersCount.toLocaleString("pt-BR") : Math.round(620000 * Math.min(1, pf * 1.1)).toLocaleString("pt-BR")}
-          change={isReal ? "100.0% engajamento" : "50.0% engajamento"}
+          change={isReal ? `${realMauPct}% da base` : "50.0% engajamento"}
           positive={true}
           icon={UserCheck}
-          subtext={isReal ? `${realActiveUsersCount} atletas ativos no banco` : "620k atletas ativos"}
+          subtext={isReal ? `${realActiveUsersCount} de ${realUsersCount} com saldo > 0` : "620k atletas ativos"}
           periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
         <KpiCard
@@ -105,12 +124,12 @@ export function AdminUsersTab({
           periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
         <KpiCard
-          title="Taxa de Retenção (90 dias)"
-          value={isReal ? "100.0%" : "86.2%"}
-          change={isReal ? "Retenção total" : "Meta 80%"}
+          title={isReal ? "Atividade Recente (30 dias)" : "Taxa de Retenção (90 dias)"}
+          value={isReal ? `${recent30dPct}%` : "86.2%"}
+          change={isReal ? `${recent30dActiveCount} com transação 30d` : "Meta 80%"}
           positive={true}
           icon={ShieldAlert}
-          subtext={isReal ? `${realActiveUsersCount} usuários ativos em produção` : "Excelente retenção"}
+          subtext={isReal ? `Movimentação real no D1 (últimos 30d)` : "Excelente retenção"}
           periodBadge={isReal ? "Banco Oficial" : shortLabel}
         />
       </div>
@@ -207,15 +226,16 @@ export function AdminUsersTab({
             </button>
             <button
               onClick={() => {
-                if (confirm("Deseja realmente resetar o banco de teste para os padrões originais de homologação?")) {
-                  sharedSandboxStore.resetToDefaults();
-                }
+                sharedSandboxStore.syncFromCloud().then((users) => {
+                  setSandboxUsersList([...users]);
+                  toast.success(`Base sincronizada com o Cloudflare D1 (${users.length} usuários).`);
+                });
               }}
-              className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-red-950 hover:text-red-300 text-zinc-300 border border-zinc-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
-              title="Restaurar a base original de usuários e transações de teste"
+              className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-purple-950 hover:text-purple-200 text-zinc-300 border border-zinc-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+              title="Recarregar base oficial diretamente do Cloudflare D1 (operação somente leitura)"
             >
               <RotateCcw className="size-3.5" />
-              <span>Resetar Banco</span>
+              <span>Sincronizar D1</span>
             </button>
           </div>
         </div>
@@ -237,10 +257,10 @@ export function AdminUsersTab({
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
             {[
               { id: "all", label: `Todos (${sandboxUsersList.length})` },
-              { id: "athlete", label: `Atletas (${sandboxUsersList.filter(u => u.type === "athlete").length})` },
-              { id: "associado", label: `Associados (${sandboxUsersList.filter(u => u.type === "associado").length})` },
-              { id: "partner", label: `Parceiros (${sandboxUsersList.filter(u => u.type === "partner").length})` },
-              { id: "admin", label: `Admins (${sandboxUsersList.filter(u => u.type === "admin").length})` },
+              { id: "athlete", label: `Atletas (${sandboxUsersList.filter(u => normalizeUserRole(u) === "athlete").length})` },
+              { id: "associado", label: `Associados (${sandboxUsersList.filter(u => normalizeUserRole(u) === "associado").length})` },
+              { id: "partner", label: `Parceiros (${sandboxUsersList.filter(u => normalizeUserRole(u) === "partner").length})` },
+              { id: "admin", label: `Admins (${sandboxUsersList.filter(u => normalizeUserRole(u) === "admin").length})` },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -273,7 +293,7 @@ export function AdminUsersTab({
             <tbody className="divide-y divide-zinc-850">
               {sandboxUsersList
                 .filter((u) => {
-                  if (sandboxRoleFilter !== "all" && u.type !== sandboxRoleFilter) return false;
+                  if (sandboxRoleFilter !== "all" && normalizeUserRole(u) !== sandboxRoleFilter) return false;
                   if (!sandboxSearchTerm.trim()) return true;
                   const q = sandboxSearchTerm.toLowerCase().trim();
                   return (
@@ -288,6 +308,8 @@ export function AdminUsersTab({
                 })
                 .map((u) => {
                   const isCurrentActive = sharedSandboxStore.getActiveUser().id === u.id;
+                  const role = normalizeUserRole(u);
+                  const isInternal = isInternalSystemAccount(u);
                   return (
                     <tr key={u.id} className={`hover:bg-zinc-900/60 transition ${isCurrentActive ? "bg-purple-950/20" : ""}`}>
                       <td className="py-3 px-4">
@@ -296,11 +318,16 @@ export function AdminUsersTab({
                             {(u.fullName || 'US').substring(0, 2).toUpperCase()}
                           </div>
                           <div>
-                            <p className="font-bold text-white text-xs flex items-center gap-1.5">
+                            <p className="font-bold text-white text-xs flex items-center gap-1.5 flex-wrap">
                               <span>{u.fullName}</span>
                               {isCurrentActive && (
                                 <span className="text-[9px] font-extrabold bg-lime-400/20 text-lime-400 border border-lime-400/30 px-1.5 py-0.2 rounded-full">
                                   Sessão Ativa
+                                </span>
+                              )}
+                              {isInternal && (
+                                <span className="text-[9px] font-extrabold bg-zinc-800 text-zinc-400 border border-zinc-700 px-1.5 py-0.2 rounded-full">
+                                  Conta Interna
                                 </span>
                               )}
                             </p>
@@ -312,20 +339,20 @@ export function AdminUsersTab({
                       <td className="py-3 px-4">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border ${
-                            u.type === "admin"
+                            role === "admin"
                               ? "bg-amber-500/20 text-amber-300 border-amber-500/30"
-                              : u.type === "associado"
+                              : role === "associado"
                               ? "bg-purple-600/30 text-purple-300 border-purple-500/40"
-                              : u.type === "partner"
+                              : role === "partner"
                               ? "bg-blue-500/20 text-blue-300 border-blue-500/30"
                               : "bg-lime-400/20 text-lime-400 border-lime-400/30"
                           }`}
                         >
-                          {u.type === "admin"
+                          {role === "admin"
                             ? "👑 Admin"
-                            : u.type === "associado"
+                            : role === "associado"
                             ? "🟣 Associado"
-                            : u.type === "partner"
+                            : role === "partner"
                             ? "🏢 Parceiro"
                             : "🏃 Atleta"}
                         </span>
