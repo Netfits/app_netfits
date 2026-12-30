@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   processVitalWorkout,
   handleVitalRoutes,
@@ -59,18 +59,42 @@ describe("⚡ Wearables Aggregator & Direct Integration Tests (Vital & Strava)",
     });
 
     it("deve gerar link token para abertura do Vital Link widget em modo sandbox", async () => {
-      const req = new Request("https://www.netfits.com.br/api/vital/link-token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: athleteUser.id }),
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const target = String(input);
+        if (target.includes("/v2/user")) {
+          return new Response(JSON.stringify({ user_id: "vital_user_sandbox_001" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (target.includes("/v2/link/token")) {
+          return new Response(
+            JSON.stringify({
+              link_token: "vital_sandbox_link_token_mock",
+              link_web_url: "https://link.tryvital.io/?token=vital_sandbox_link_token_mock&env=sandbox",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
       });
-      const url = new URL(req.url);
-      const res = await handleVitalRoutes(req, url, serverState.getCorsHeaders());
 
-      expect(res).not.toBeNull();
-      expect(res!.status).toBe(200);
-      const data = await res!.json();
-      expect(data.link_token).toBeDefined();
+      try {
+        const req = new Request("https://www.netfits.com.br/api/vital/link-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: athleteUser.id }),
+        });
+        const url = new URL(req.url);
+        const res = await handleVitalRoutes(req, url, serverState.getCorsHeaders());
+
+        expect(res).not.toBeNull();
+        expect(res!.status).toBe(200);
+        const data = await res!.json();
+        expect(data.link_token).toBeDefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
     }, 30000);
 
     it("deve processar webhook de treino válido (>=15min com FC), creditando 20 nfs no ledger", () => {

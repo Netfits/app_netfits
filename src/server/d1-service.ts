@@ -176,6 +176,7 @@ export class D1Service {
           updatedAt = excluded.updatedAt,
           metadata = excluded.metadata
       `;
+      const { metadata: _nestedMeta, ...cleanMeta } = u;
       await this.db
         .prepare(query)
         .bind(
@@ -199,7 +200,7 @@ export class D1Service {
           u.state || u.uf || null,
           u.createdAt || now,
           now,
-          JSON.stringify(u)
+          JSON.stringify(cleanMeta)
         )
         .run();
     } catch (err) {

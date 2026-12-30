@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { KpiCard, PaginationControls } from "./admin-ui";
 import { AdminMkplaceIntegrationTab } from "./AdminMkplaceIntegrationTab";
 import { useOperationalParams } from "@/lib/operational-params-store";
-import { SandboxOrder, SandboxOrderItem } from "@/lib/shared-sandbox-store";
+import { isValidPaidOrder, SandboxOrder, SandboxOrderItem } from "@/lib/shared-sandbox-store";
 import { normalizeOrderPaymentMethod } from "./admin-types";
 
 type SellerMarketplaceItem = {
@@ -166,7 +166,7 @@ export function AdminMarketplaceTab({
   const [skuCategoryFilter, setSkuCategoryFilter] = useState<string>("all");
 
   const realMarketMetrics = useMemo(() => {
-    const ordersList = realOrders || [];
+    const ordersList = (realOrders || []).filter(isValidPaidOrder);
     const count = ordersList.length;
     const totalGmv = ordersList.reduce((acc, o: SandboxOrder) => {
       const v = Number(o.amountBrl ?? o.summary?.finalPrice ?? o.summary?.total ?? 0);

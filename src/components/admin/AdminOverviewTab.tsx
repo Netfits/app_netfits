@@ -27,7 +27,7 @@ import {
   Tooltip
 } from "recharts";
 import { KpiCard } from "./admin-ui";
-import { classifyTransactionCategory, SandboxPartner, SandboxOrder, SandboxTransaction } from "@/lib/shared-sandbox-store";
+import { classifyTransactionCategory, isValidPaidOrder, SandboxPartner, SandboxOrder, SandboxTransaction } from "@/lib/shared-sandbox-store";
 import { useOperationalParams } from "@/lib/operational-params-store";
 
 export interface KrItemDetail {
@@ -307,7 +307,8 @@ export function AdminOverviewTab({
   const operationalParams = useOperationalParams();
   const [selectedKrForModal, setSelectedKrForModal] = useState<KrItemDetail | null>(null);
 
-  const realOrdersConvPct = realUsersCount > 0 ? Number(((realOrders.length / realUsersCount) * 100).toFixed(2)) : 0;
+  const realValidOrders = useMemo(() => realOrders.filter(isValidPaidOrder), [realOrders]);
+  const realOrdersConvPct = realUsersCount > 0 ? Number(((realValidOrders.length / realUsersCount) * 100).toFixed(2)) : 0;
 
   const realFeedTransactions = useMemo(() => {
     return realTransactions.filter((t) => classifyTransactionCategory(t) === "feed");
@@ -400,28 +401,28 @@ export function AdminOverviewTab({
       code: "KR 3.1",
       val: isReal ? `R$ ${realGmvBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}` : `R$ ${(1849000 * pf).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`,
       barPct: isReal ? Math.max(1, Math.min(100, (realGmvBrl / 1500000) * 100)) : 100,
-      badge: isReal ? (realGmvBrl > 0 ? `${realOrders.length} compras reais` : "Aguardando Vendas") : "Superado 🚀",
+      badge: isReal ? (realGmvBrl > 0 ? `${realValidOrders.length} compras reais` : "Aguardando Vendas") : "Superado 🚀",
       meta: "Meta: R$ 1.500.000,00",
       targetNum: 1500000,
       currentNum: isReal ? realGmvBrl : 1849000,
     },
     kr32: {
       code: "KR 3.2",
-      val: isReal ? (realOrders.length > 0 ? `${((realOrders.filter((o: SandboxOrder) => (o.pointsPaid || 0) > 0 || (o.summary?.points?.amount || 0) > 0).length / realOrders.length) * 100).toFixed(1)}% Resgatados` : "0,0% Resgatados") : "88.0% Resgatados",
-      barPct: isReal ? (realOrders.length > 0 ? (realOrders.filter((o: SandboxOrder) => (o.pointsPaid || 0) > 0 || (o.summary?.points?.amount || 0) > 0).length / realOrders.length) * 100 : 0) : 88,
-      badge: isReal ? (realOrders.length > 0 ? "Auditado ✅" : "Sem resgates") : "Superado 🚀",
+      val: isReal ? (realValidOrders.length > 0 ? `${((realValidOrders.filter((o: SandboxOrder) => (o.pointsPaid || 0) > 0 || (o.summary?.points?.amount || 0) > 0).length / realValidOrders.length) * 100).toFixed(1)}% Resgatados` : "0,0% Resgatados") : "88.0% Resgatados",
+      barPct: isReal ? (realValidOrders.length > 0 ? (realValidOrders.filter((o: SandboxOrder) => (o.pointsPaid || 0) > 0 || (o.summary?.points?.amount || 0) > 0).length / realValidOrders.length) * 100 : 0) : 88,
+      badge: isReal ? (realValidOrders.length > 0 ? "Auditado ✅" : "Sem resgates") : "Superado 🚀",
       meta: "Meta: >80.0%",
       targetNum: 80.0,
-      currentNum: isReal ? (realOrders.length > 0 ? (realOrders.filter((o: SandboxOrder) => (o.pointsPaid || 0) > 0 || (o.summary?.points?.amount || 0) > 0).length / realOrders.length) * 100 : 0) : 88.0,
+      currentNum: isReal ? (realValidOrders.length > 0 ? (realValidOrders.filter((o: SandboxOrder) => (o.pointsPaid || 0) > 0 || (o.summary?.points?.amount || 0) > 0).length / realValidOrders.length) * 100 : 0) : 88.0,
     },
     kr33: {
       code: "KR 3.3",
-      val: isReal ? (realOrders.length > 0 && realUsersCount > 0 ? `${realOrdersConvPct.toFixed(2)}% Conversão` : "0,00% Conversão") : "4.04% Conversão",
-      barPct: isReal ? (realOrders.length > 0 ? 100 : 0) : 100,
-      badge: isReal ? (realOrders.length > 0 ? "No Alvo ✅" : "Aguardando Tráfego") : "Superado 🚀",
+      val: isReal ? (realValidOrders.length > 0 && realUsersCount > 0 ? `${realOrdersConvPct.toFixed(2)}% Conversão` : "0,00% Conversão") : "4.04% Conversão",
+      barPct: isReal ? (realValidOrders.length > 0 ? 100 : 0) : 100,
+      badge: isReal ? (realValidOrders.length > 0 ? "No Alvo ✅" : "Aguardando Tráfego") : "Superado 🚀",
       meta: "Meta: >3.50%",
       targetNum: 3.5,
-      currentNum: isReal ? (realOrders.length > 0 ? realOrdersConvPct : 0) : 4.04,
+      currentNum: isReal ? (realValidOrders.length > 0 ? realOrdersConvPct : 0) : 4.04,
     },
     kr41: {
       code: "KR 4.1",
@@ -616,8 +617,8 @@ export function AdminOverviewTab({
               />
               <KpiCard
                 title="Funil: Clique ➔ Compra"
-                value={isReal ? (realOrders.length > 0 && realUsersCount > 0 ? `${((realOrders.length / realUsersCount) * 100).toFixed(1)}%` : "0,0%") : "6,18%"}
-                change={isReal ? `${realOrders.length} compras / ${realUsersCount} usuários` : "+1.4%"}
+                value={isReal ? (realValidOrders.length > 0 && realUsersCount > 0 ? `${((realValidOrders.length / realUsersCount) * 100).toFixed(1)}%` : "0,0%") : "6,18%"}
+                change={isReal ? `${realValidOrders.length} compras / ${realUsersCount} usuários` : "+1.4%"}
                 positive={true}
                 icon={MousePointerClick}
                 subtext={isReal ? "Taxa real de conversão" : "Conversão de clique de vídeo para venda"}
@@ -631,7 +632,7 @@ export function AdminOverviewTab({
               const isReal = adminDataSource === "real";
               const totalPointsLedger = isReal ? realNfsInCirculation : Math.round(18000000 * pf);
               const totalProvisionBrl = totalPointsLedger * costPerPoint;
-              const redeemedPoints = isReal ? realOrders.reduce((sum, o) => sum + (o.pointsPaid || 0), 0) : Math.round(totalPointsLedger * 0.384);
+              const redeemedPoints = isReal ? realTotalPointsRedeemed : Math.round(totalPointsLedger * 0.384);
               const redeemedBrl = redeemedPoints * (operationalParams.cppResgateBrl ?? 0.01);
               const burnRatePct = totalPointsLedger > 0 ? Number(((redeemedPoints / totalPointsLedger) * 100).toFixed(1)) : 0;
               const breakagePct = operationalParams.targetBreakagePct ?? 5.0;

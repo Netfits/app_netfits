@@ -197,7 +197,13 @@ export async function handleSyncRoutes(
                 if (u.metadata) {
                   try { meta = typeof u.metadata === "string" ? JSON.parse(u.metadata) : u.metadata; } catch {}
                 }
-                baseMap.set(u.id, { ...u, ...meta });
+                const { metadata: _nestedMeta, ...cleanMeta } = meta || {};
+                // Colunas relacionais do D1 SEMPRE têm precedência sobre o JSON legado de metadata (LL-018)
+                baseMap.set(u.id, {
+                  ...cleanMeta,
+                  ...u,
+                  nfsBalance: Number(u.nfsBalance || 0),
+                });
               }
               for (const u of serverState.users) {
                 if (u && u.id && !baseMap.has(u.id)) {
@@ -261,8 +267,13 @@ export async function handleSyncRoutes(
         }
 
         const userMap = new Map<string, any>();
+        const existingUserIds = new Set<string>();
+        const touchedUserIds = new Set<string>();
         for (const u of serverState.users) {
-          if (u && u.id) userMap.set(u.id, u);
+          if (u && u.id) {
+            userMap.set(u.id, u);
+            existingUserIds.add(u.id);
+          }
         }
         for (const rawUser of incomingUsers) {
           if (rawUser && (rawUser.id || rawUser.email || rawUser.cpf || rawUser.fullName)) {
@@ -279,6 +290,10 @@ export async function handleSyncRoutes(
             const merged: any = { ...existing };
             for (const [key, val] of Object.entries(u)) {
               if (val !== undefined && val !== null && val !== "") {
+                // BLINDAGEM LL-018: Cache/localStorage do cliente NUNCA pode sobrescrever diretamente
+                // o nfsBalance de um usuário já existente no servidor; mutações de saldo ocorrem
+                // exclusivamente via novas transações imutáveis no livro-razão.
+                if (existing && key === "nfsBalance") continue;
                 if (key === "passwordHash" && typeof val === "string") {
                   merged.passwordHash = isPbkdf2Hash(val) ? val : await hashPassword(val);
                 } else {
@@ -307,6 +322,7 @@ export async function handleSyncRoutes(
               if (parts[3] && !merged.city) merged.city = parts[3];
             }
             userMap.set(targetId, purgeFabricatedMockData(merged));
+            touchedUserIds.add(targetId);
           }
         }
         // Processamento e sincronização em tempo real de transações e histórico de ações
@@ -316,24 +332,41 @@ export async function handleSyncRoutes(
           ? [body.transaction]
           : [];
 
+        const trulyNewTxs: any[] = [];
         if (incomingTxs.length > 0) {
           const txMap = new Map<string, any>();
           for (const tx of serverState.transactions) {
             if (tx && tx.id) txMap.set(tx.id, tx);
           }
+          const allKnownUsers = Array.from(userMap.values());
           for (const rawTx of incomingTxs) {
             if (rawTx && rawTx.id) {
+              const isNewTx = !txMap.has(rawTx.id);
               if (rawTx.userId) {
                 const resolvedUser =
-                  findUserByAnyIdentifier(rawTx.userId, serverState.users) ||
-                  findUserByAnyIdentifier(rawTx.userEmail, serverState.users) ||
-                  findUserByAnyIdentifier(rawTx.userName, serverState.users);
+                  findUserByAnyIdentifier(rawTx.userId, allKnownUsers) ||
+                  findUserByAnyIdentifier(rawTx.userEmail, allKnownUsers) ||
+                  findUserByAnyIdentifier(rawTx.userName, allKnownUsers);
                 if (resolvedUser) {
                   rawTx.userId = resolvedUser.id;
                   if (!rawTx.userName && resolvedUser.fullName) rawTx.userName = resolvedUser.fullName;
                 }
               }
-              txMap.set(rawTx.id, rawTx);
+              if (isNewTx) {
+                txMap.set(rawTx.id, rawTx);
+                trulyNewTxs.push(rawTx);
+                // Para usuários já existentes cujo nfsBalance do cliente foi ignorado (LL-018),
+                // aplica atomicamente apenas transações genuinamente novas no servidor.
+                if (rawTx.userId && existingUserIds.has(rawTx.userId)) {
+                  const targetUser = userMap.get(rawTx.userId);
+                  const txAmount = Number(rawTx.amount || 0);
+                  if (targetUser && !isNaN(txAmount) && txAmount !== 0) {
+                    targetUser.nfsBalance = Math.max(0, Number(targetUser.nfsBalance || 0) + txAmount);
+                    userMap.set(rawTx.userId, targetUser);
+                    touchedUserIds.add(rawTx.userId);
+                  }
+                }
+              }
             }
           }
           serverState.transactions = Array.from(txMap.values()).sort(
@@ -350,19 +383,27 @@ export async function handleSyncRoutes(
               (u: any) => u.referralCode && u.referralCode.trim().toUpperCase() === refCode
             );
             if (referrer) {
-              const alreadyCredited = serverState.transactions.some(
-                (t: any) =>
-                  t.userId === referrer.id &&
-                  t.category === "referral" &&
-                  t.description &&
-                  t.description.includes(rawUser.fullName || rawUser.email || rawUser.id)
-              );
+              const resolvedIncomingId = rawUser.id || "";
+              const deterministicRefTxId = `tx-referral-${referrer.id}-${resolvedIncomingId || Date.now()}`;
+              const needleName = String(rawUser.fullName || "").trim().toLowerCase();
+              const needleEmail = String(rawUser.email || "").trim().toLowerCase();
+              const alreadyCredited = serverState.transactions.some((t: any) => {
+                if (t.id === deterministicRefTxId) return true;
+                if (t.userId !== referrer.id || t.category !== "referral") return false;
+                const descLower = String(t.description || "").toLowerCase();
+                return (
+                  (needleName.length > 0 && descLower.includes(needleName)) ||
+                  (needleEmail.length > 0 && descLower.includes(needleEmail)) ||
+                  (resolvedIncomingId.length > 0 && descLower.includes(resolvedIncomingId.toLowerCase()))
+                );
+              });
               if (!alreadyCredited) {
                 const referralBonus = 50;
                 referrer.nfsBalance = (referrer.nfsBalance || 0) + referralBonus;
                 userMap.set(referrer.id, referrer);
+                touchedUserIds.add(referrer.id);
                 const refTx = {
-                  id: `tx-referral-${Date.now()}-${referrer.id}`,
+                  id: deterministicRefTxId,
                   userId: referrer.id,
                   userName: referrer.fullName || "Padrinho Netfits",
                   amount: referralBonus,
@@ -396,9 +437,11 @@ export async function handleSyncRoutes(
         if (d1Service.isAvailable()) {
           try {
             for (const u of serverState.users) {
-              await d1Service.upsertUser(u);
+              if (touchedUserIds.has(u.id)) {
+                await d1Service.upsertUser(u);
+              }
             }
-            for (const tx of [...incomingTxs, ...serverGeneratedTxs]) {
+            for (const tx of [...trulyNewTxs, ...serverGeneratedTxs]) {
               await d1Service.insertTransaction(tx);
             }
           } catch (d1WriteErr) {

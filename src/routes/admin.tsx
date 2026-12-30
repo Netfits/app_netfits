@@ -28,7 +28,7 @@ import { toast } from "sonner";
 import { wallet } from "@/lib/wallet-store";
 import { operationalParamsStore, useOperationalParams } from "@/lib/operational-params-store";
 import { useColdTier, coldTierStore } from "@/lib/cold-tier-store";
-import { sharedSandboxStore, SandboxInteraction, classifyTransactionCategory, SandboxUser, SandboxOrder } from "@/lib/shared-sandbox-store";
+import { sharedSandboxStore, SandboxInteraction, classifyTransactionCategory, isValidPaidOrder, isRedemptionTransaction, SandboxUser, SandboxOrder } from "@/lib/shared-sandbox-store";
 import { qaEngine, QaTestRunResult } from "@/lib/qa-autonomous-engine";
 import netfitsLogo from "@/assets/netfits-logo.png";
 import { AdminAuthGuard } from "@/components/admin/AdminAuthGuard";
@@ -485,15 +485,19 @@ function AdminDashboardPage() {
   const realActiveUsersCount = sandboxUsersList.filter(u => (u.nfsBalance || 0) > 0).length || realUsersCount;
   const realNfsInCirculation = sandboxUsersList.reduce((acc, u) => acc + (u.nfsBalance || 0), 0);
   const realOrders = sharedSandboxStore.getOrders();
-  const realGmvBrl = realOrders.reduce((acc, o: SandboxOrder) => {
+  const realValidOrders = realOrders.filter(isValidPaidOrder);
+  const realGmvBrl = realValidOrders.reduce((acc, o: SandboxOrder) => {
     const val = Number(o.amountBrl ?? o.summary?.finalPrice ?? o.summary?.total ?? (o.pointsPaid ? o.pointsPaid * 0.01 : 0));
     return acc + (isNaN(val) ? 0 : val);
   }, 0);
   const realAssociadosList = sandboxUsersList.filter((u) => u.type === "associado");
   const realAssociadosCount = realAssociadosList.length;
   const realClubSubscribersCount = sandboxUsersList.filter((u: SandboxUser) => u.plan === "club" || Boolean((u as SandboxUser & { isClubSubscriber?: boolean }).isClubSubscriber)).length;
-  const realTotalPointsRedeemed = realOrders.reduce((acc, o: SandboxOrder) => acc + (o.pointsPaid ?? o.summary?.points?.amount ?? 0), 0);
   const realTransactions = sharedSandboxStore.getTransactions();
+  const realRedemptionTxs = realTransactions.filter(isRedemptionTransaction);
+  const realTotalPointsRedeemed = realRedemptionTxs.length > 0
+    ? realRedemptionTxs.reduce((acc, t) => acc + Math.abs(t.amount || 0), 0)
+    : realValidOrders.reduce((acc, o: SandboxOrder) => acc + (o.pointsPaid ?? o.summary?.points?.amount ?? 0), 0);
   const realPartners = sharedSandboxStore.getPartners();
   const realWorkoutTransactions = realTransactions.filter((t) => classifyTransactionCategory(t) === "workout");
   const realWorkoutCount = realWorkoutTransactions.length;
@@ -571,7 +575,7 @@ function AdminDashboardPage() {
   const realAcquiringCost = realGmvBrl * 0.025;
   const realEbitdaVal = realGrossRevenue - realSalesTaxes - realPointsCost - realRedemptionsCost - realAcquiringCost;
   const realEbitdaMarginPct = realGrossRevenue > 0 ? (realEbitdaVal / realGrossRevenue) * 100 : 0;
-  const realOrdersConvPct = realUsersCount > 0 ? Number(((realOrders.length / realUsersCount) * 100).toFixed(2)) : 0;
+  const realOrdersConvPct = realUsersCount > 0 ? Number(((realValidOrders.length / realUsersCount) * 100).toFixed(2)) : 0;
 
   
   const [selectedAssociadoId, setSelectedAssociadoId] = useState<string>("assoc_all");

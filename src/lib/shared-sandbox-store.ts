@@ -144,6 +144,85 @@ export function classifyTransactionCategory(t: {
   return "other";
 }
 
+const INVALID_ORDER_STATUSES = new Set([
+  "CANCELED",
+  "CANCELLED",
+  "EXPIRED",
+  "REFUNDED",
+  "FAILED",
+  "WAITING-PAYMENT",
+  "PENDING",
+  "CANCELADO",
+  "EXPIRADO",
+]);
+
+/**
+ * Determina se um pedido do Marketplace foi efetivamente concluído/pago,
+ * excluindo pedidos cancelados, expirados, estornados ou aguardando pagamento.
+ */
+export function isValidPaidOrder(o: {
+  status?: string;
+  paymentStatus?: string;
+  rawPayload?: any;
+}): boolean {
+  if (!o) return false;
+  const status = String(o.status || "").trim().toUpperCase();
+  const paymentStatus = String(
+    o.paymentStatus ?? o.rawPayload?.paymentStatus ?? ""
+  )
+    .trim()
+    .toUpperCase();
+
+  if (status && INVALID_ORDER_STATUSES.has(status)) return false;
+  if (paymentStatus && INVALID_ORDER_STATUSES.has(paymentStatus)) return false;
+  return true;
+}
+
+/**
+ * Identifica débitos de resgate efetivo de pontos no livro-razão (exclui estornos).
+ */
+export function isRedemptionTransaction(t: {
+  id?: string;
+  category?: string;
+  description?: string;
+  amount?: number;
+}): boolean {
+  if (!t || (t.amount || 0) >= 0) return false;
+  const id = (t.id || "").toLowerCase();
+  const cat = (t.category || "").toLowerCase();
+  const desc = (t.description || "").toLowerCase();
+
+  if (
+    cat === "shop_refund" ||
+    cat === "campaign" ||
+    id.includes("refund") ||
+    id.includes("estorno") ||
+    desc.includes("estorno")
+  ) {
+    return false;
+  }
+
+  return (
+    cat === "shop" ||
+    id.startsWith("tx-mkp-spend-") ||
+    desc.includes("resgate")
+  );
+}
+
+/**
+ * Identifica estornos/reversões contábeis negativos no livro-razão
+ * (ex.: estorno de cashback de pedido cancelado ou encerramento de campanha promocional).
+ */
+export function isReversalTransaction(t: {
+  id?: string;
+  category?: string;
+  description?: string;
+  amount?: number;
+}): boolean {
+  if (!t || (t.amount || 0) >= 0) return false;
+  return !isRedemptionTransaction(t);
+}
+
 export interface SandboxPartner {
   id: string;
   tradeName: string;
@@ -202,6 +281,7 @@ export interface SandboxOrder {
   amountBrl?: number;
   pointsPaid: number;
   status: "processando" | "enviado" | "entregue" | "PAID" | "PENDING" | "DELIVERED" | "SENT" | "PARTIALLY-DELIVERED" | string;
+  paymentStatus?: string;
   createdAt: string;
   paidAt?: string;
   summary?: any;
@@ -669,6 +749,7 @@ class HomologationSandboxStore {
               amountBrl: Number(ord.summary?.finalPrice ?? ord.summary?.total ?? ord.amountBrl ?? 0),
               pointsPaid: Number(ord.summary?.points?.amount ?? ord.pointsPaid ?? 0),
               status: ord.status || "PAID",
+              paymentStatus: ord.paymentStatus || ord.rawPayload?.paymentStatus || "",
               createdAt: ord.paidAt || ord.createdAt || new Date().toISOString(),
               paidAt: ord.paidAt,
               summary: ord.summary,

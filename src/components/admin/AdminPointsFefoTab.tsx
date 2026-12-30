@@ -6,7 +6,7 @@ import {
 } from "recharts";
 import { toast } from "sonner";
 import { useOperationalParams } from "@/lib/operational-params-store";
-import { classifyTransactionCategory, type SandboxTransaction } from "@/lib/shared-sandbox-store";
+import { classifyTransactionCategory, isReversalTransaction, type SandboxTransaction } from "@/lib/shared-sandbox-store";
 import { KpiCard } from "./admin-ui";
 
 interface AdminPointsFefoTabProps {
@@ -31,15 +31,19 @@ export function AdminPointsFefoTab({
   const operationalParams = useOperationalParams();
 
   const positiveTxs = realTransactions.filter((t) => (t.amount || 0) > 0);
+  const reversalTxs = realTransactions.filter(isReversalTransaction);
+  const grossEmitidos = positiveTxs.reduce((acc, t) => acc + (t.amount || 0), 0);
+  const totalEstornos = reversalTxs.reduce((acc, t) => acc + Math.abs(t.amount || 0), 0);
+  const netEmitidosFromLedger = Math.max(0, grossEmitidos - totalEstornos);
   const totalEmitidos = isReal
-    ? (positiveTxs.reduce((acc, t) => acc + (t.amount || 0), 0) || realNfsInCirculation)
+    ? (realTransactions.length > 0 ? netEmitidosFromLedger : realNfsInCirculation)
     : Math.round(12840000 * pf);
   const totalResgatados = isReal ? realTotalPointsRedeemed : Math.round(2415000 * pf);
   const totalExpirados = isReal ? 0 : Math.round(1540800 * pf);
   const baldeValidos = totalEmitidos - totalResgatados - totalExpirados;
   const provisaoBrl = baldeValidos * (operationalParams.costPerProvisionedPointBrl ?? 0.01);
 
-  // Classificação determinística, mutuamente exclusiva e 100% reconciliada
+  // Classificação determinística, mutuamente exclusiva e 100% reconciliada (emissão líquida de estornos)
   const pointsByCategory = {
     welcome: 0,
     workout: 0,
@@ -54,6 +58,10 @@ export function AdminPointsFefoTab({
     positiveTxs.forEach((t) => {
       const cat = classifyTransactionCategory(t);
       pointsByCategory[cat] = (pointsByCategory[cat] || 0) + (t.amount || 0);
+    });
+    reversalTxs.forEach((t) => {
+      const cat = classifyTransactionCategory(t);
+      pointsByCategory[cat] = Math.max(0, (pointsByCategory[cat] || 0) - Math.abs(t.amount || 0));
     });
   }
 
@@ -194,10 +202,10 @@ export function AdminPointsFefoTab({
         <KpiCard
           title="Total Pontos Emitidos"
           value={`${totalEmitidos.toLocaleString("pt-BR")} nfs`}
-          change={isReal ? `${totalEmitidos} nfs reais` : "+28.4%"}
+          change={isReal ? (totalEstornos > 0 ? `Líquido (${totalEstornos.toLocaleString("pt-BR")} estornados)` : `${totalEmitidos} nfs reais`) : "+28.4%"}
           positive={true}
           icon={Coins}
-          subtext={isReal ? `Créditos dos ${realUsersCount} usuários` : "Cashback, feed e treinos"}
+          subtext={isReal ? `Emissão líquida dos ${realUsersCount} usuários` : "Cashback, feed e treinos"}
           periodBadge={shortLabel}
         />
 
